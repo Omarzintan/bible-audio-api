@@ -1,0 +1,31 @@
+# Core dependencies
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+sqlalchemy==2.0.36
+alembic==1.14.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+
+# Bible text processing
+bible-xml-parser==0.2.1
+
+# Audio processing
+elevenlabs==2.37.0
+pydub==0.25.1
+ffmpeg-python==0.2.0
+
+# Quality control
+openai-whisper==20231117
+levenshtein==0.26.1
+
+# Background processing
+celery==5.4.0
+redis==5.2.1
+
+# Dashboard
+streamlit==1.40.2
+
+# Development
+python-dotenv==1.0.1
+pytest==8.3.3
+black==24.10.0
