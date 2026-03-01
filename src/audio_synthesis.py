@@ -3,11 +3,18 @@ Audio Synthesis with ElevenLabs API - Simple version.
 Uses standard API calls, no alignment. Forced alignment will be added separately.
 """
 
-from typing import List, Dict
-from elevenlabs import ElevenLabs
-
-from src.config import settings
 from src.database import init_database, get_session, VerseTimestamp
+from src.config import settings
+import os
+import sys
+import requests
+from typing import List, Dict, Optional
+from sqlalchemy.orm import sessionmaker
+from elevenlabs import ElevenLabs
+from pydub import AudioSegment
+
+# Add parent directory to path for imports
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class AudioSynthesis:
@@ -124,3 +131,226 @@ class AudioSynthesis:
         Main synthesis method - uses standard ElevenLabs API.
         """
         return await self.synthesize_chapter_with_alignment(book_id, chapter_num, verses)
+
+    def get_forced_alignment(self, audio_path: str, text: str) -> Dict:
+        """
+        Get forced alignment from ElevenLabs API using the Python client.
+        Returns word-level timestamps for the given audio and text.
+        """
+        print("🎯 Getting forced alignment from ElevenLabs...")
+
+        try:
+            print("📤 Sending forced alignment request using ElevenLabs client...")
+
+            # Use the ElevenLabs client's forced_alignment create method
+            result = self.client.forced_alignment.create(
+                file=audio_path,  # Pass the file path
+                text=text
+            )
+
+            print("✅ Forced alignment successful!")
+            print(f"📊 Result type: {type(result)}")
+
+            # Parse the result
+            if hasattr(result, 'words') and result.words:
+                words = result.words
+                print(f"📊 Found {len(words)} word alignments")
+
+                # Convert to dictionary format for consistency
+                word_list = []
+                for word in words:
+                    word_dict = {
+                        "text": word.text if hasattr(word, 'text') else str(word),
+                        "start": word.start if hasattr(word, 'start') else 0,
+                        "end": word.end if hasattr(word, 'end') else 0,
+                        "loss": word.loss if hasattr(word, 'loss') else 0
+                    }
+                    word_list.append(word_dict)
+
+                return {"words": word_list}
+            else:
+                print("⚠️ No word alignments found in response")
+                print(f"📊 Response: {result}")
+                return {}
+
+        except Exception as e:
+            print(f"❌ Error during forced alignment: {e}")
+            # Fallback to direct requests if client fails
+            print("🔄 Falling back to direct requests...")
+            return self._get_forced_alignment_direct(audio_path, text)
+
+    def _get_forced_alignment_direct(self, audio_path: str, text: str) -> Dict:
+        """
+        Fallback method using direct requests.
+        """
+        try:
+            # Read audio file
+            with open(audio_path, "rb") as f:
+                audio_data = f.read()
+
+            # Prepare the request
+            url = "https://api.elevenlabs.io/v1/forced-alignment"
+            headers = {
+                "xi-api-key": settings.elevenlabs_api_key,
+                "Accept": "application/json"
+            }
+
+            # Create multipart form data
+            files = {
+                "file": ("audio.mp3", audio_data, "audio/mpeg")
+            }
+
+            data = {
+                "text": text
+            }
+
+            print("📤 Sending forced alignment request using direct API...")
+
+            # Make the request with SSL verification disabled
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+            response = requests.post(
+                url, headers=headers, files=files, data=data, verify=False)
+
+            if response.status_code == 200:
+                result = response.json()
+                print("✅ Forced alignment successful!")
+
+                if "words" in result:
+                    words = result["words"]
+                    print(f"📊 Found {len(words)} word alignments")
+                    return result
+                else:
+                    print("⚠️ No word alignments found in response")
+                    return {}
+            else:
+                print(f"❌ Error: {response.status_code}")
+                print(f"❌ Response: {response.text}")
+                return {}
+
+        except Exception as e:
+            print(f"❌ Error during direct forced alignment: {e}")
+            return {}
+
+    def create_aligned_timestamps_from_forced_alignment(self, book_id: str, chapter_num: int, verses: List[str], audio_path: str, alignment_data: Dict) -> List[Dict]:
+        """
+        Create verse timestamps from forced alignment data.
+        Maps verse boundaries to word-level timestamps using word-to-text matching.
+        """
+        if not alignment_data or "words" not in alignment_data:
+            print("⚠️ No alignment data available, using dummy timestamps")
+            return self._create_dummy_timestamps(book_id, chapter_num, verses, audio_path)
+
+        words = alignment_data["words"]
+        print(
+            f"📝 Processing {len(words)} word alignments for {len(verses)} verses")
+
+        # Convert all words to text with timestamps
+        word_timeline = []
+        for word in words:
+            word_text = word.get("text", "")
+            start_sec = word.get("start", 0)
+            end_sec = word.get("end", 0)
+            start_ms = int(start_sec * 1000)
+            end_ms = int(end_sec * 1000)
+
+            if word_text.strip():  # Include spaces for accurate text matching
+                word_timeline.append({
+                    "text": word_text,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms
+                })
+
+        # Create the full spoken text from word timeline (without spaces)
+        spoken_text = "".join([word["text"] for word in word_timeline])
+        print(f"📝 Spoken text length: {len(spoken_text)} characters")
+
+        # Create normalized verse text (remove spaces and line breaks only)
+        def normalize_text(text):
+            """Normalize text by removing spaces and line breaks only"""
+            # Remove line breaks and extra whitespace
+            text = ' '.join(text.split())  # Normalize whitespace
+            # Remove spaces between words (to match spoken text)
+            text = text.replace(" ", "")
+            return text  # Keep original case and punctuation
+
+        normalized_verses = [normalize_text(verse) for verse in verses]
+        print(f"📝 Original verses: {len(verses)}")
+        print(f"📝 Normalized verses: {len(normalized_verses)}")
+
+        # Show sample comparison
+        if verses:
+            print(f"📝 Original verse 1: '{verses[0]}'")
+            print(f"📝 Normalized verse 1: '{normalized_verses[0]}'")
+            print(f"📝 Spoken text start: '{spoken_text[:100]}...'")
+
+        # Find verse boundaries using word-to-text matching
+        verse_timestamps = []
+        current_word_index = 0
+
+        for i, verse in enumerate(verses):
+            verse_ref = f"{book_id}.{chapter_num}.{i+1}"
+            normalized_verse = normalized_verses[i]  # Use normalized version
+
+            # Find this verse in the spoken text
+            verse_start_pos = spoken_text.find(normalized_verse)
+            if verse_start_pos == -1:
+                print(f"⚠️ Could not find verse {verse_ref} in spoken text")
+                print(f"   Looking for: '{normalized_verse}'")
+                print(
+                    f"   Context: '{spoken_text[max(0, verse_start_pos-50):min(verse_start_pos+50, len(spoken_text))]}...'")
+                continue
+
+            verse_end_pos = verse_start_pos + len(normalized_verse)
+
+            # Find which words correspond to this verse
+            verse_start_ms = None
+            verse_end_ms = None
+
+            # Map character positions to word indices
+            char_count = 0
+            for j, word in enumerate(word_timeline):
+                word_end_pos = char_count + len(word["text"])
+
+                # Find start word
+                if verse_start_ms is None and verse_start_pos < word_end_pos:
+                    verse_start_ms = word["start_ms"]
+                    start_word_index = j
+
+                # Find end word
+                if verse_end_pos <= word_end_pos:
+                    verse_end_ms = word["end_ms"]
+                    end_word_index = j
+                    break
+
+                char_count = word_end_pos
+
+            # Fallback if we couldn't find precise boundaries
+            if verse_start_ms is None:
+                verse_start_ms = word_timeline[current_word_index]["start_ms"]
+            if verse_end_ms is None:
+                verse_end_ms = verse_start_ms + 3000  # Default 3 seconds
+
+            verse_timestamps.append({
+                "verse_ref": verse_ref,
+                "file_path": audio_path,
+                "start_ms": verse_start_ms,
+                "end_ms": verse_end_ms
+            })
+
+            # Show the words that were used for this verse
+            verse_words = word_timeline[start_word_index:end_word_index+1]
+            verse_word_text = "".join([w["text"] for w in verse_words])
+            print(f"📌 {verse_ref}: {verse_start_ms}ms - {verse_end_ms}ms")
+            print(f"    Words: {len(verse_words)} words")
+            print(
+                f"    Original: '{verse[:50]}{'...' if len(verse) > 50 else ''}'")
+            print(
+                f"    Matched: '{verse_word_text[:50]}{'...' if len(verse_word_text) > 50 else ''}'")
+
+            # Update for next verse
+            current_word_index = end_word_index + 1
+
+        return verse_timestamps
+

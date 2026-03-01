@@ -67,19 +67,33 @@ async def run_alignment_pilot():
         result = await synthesis.synthesize_chapter(john_id, 1, verses)
         print(f"✅ Audio saved to: {result['audio_path']}")
 
-        # Check if we got alignment data (should be None with standard API)
+        # Check if we got alignment data (should be present with forced alignment)
         if result.get('alignment_data'):
-            print("🎯 ALIGNMENT DATA RECEIVED!")
-            print(f"📊 Alignment keys: {list(result['alignment_data'].keys())}")
-            if 'chars' in result['alignment_data']:
-                char_count = len(result['alignment_data']['chars'])
-                print(f"📝 Character alignments: {char_count}")
+            print("🎯 FORCED ALIGNMENT DATA RECEIVED!")
+            alignment_data = result['alignment_data']
+            if 'words' in alignment_data:
+                word_count = len(alignment_data['words'])
+                print(f"📝 Word alignments: {word_count}")
+
+                # Show first few word alignments
+                words = alignment_data['words'][:5]
+                print("📊 Sample word alignments:")
+                for i, word in enumerate(words):
+                    word_text = word.get("text", "")
+                    start_sec = word.get("start", 0)
+                    end_sec = word.get("end", 0)
+                    start_ms = int(start_sec * 1000)
+                    end_ms = int(end_sec * 1000)
+                    loss = word.get("loss", 0)
+                    print(
+                        f"  {i+1}: '{word_text}' - {start_ms}ms to {end_ms}ms (loss: {loss:.4f})")
+            else:
+                print("⚠️ No word alignments found in response")
         else:
-            print(
-                "⚠️ No alignment data - using dummy timestamps (will be replaced with forced alignment)")
+            print("⚠️ No alignment data - dummy timestamps used")
 
         # Show sample timestamps
-        print("\n📋 Sample timestamps (dummy for now):")
+        print("\n📋 Sample verse timestamps:")
         for i, ts in enumerate(result['verse_timestamps'][:3]):
             duration = ts['end_ms'] - ts['start_ms']
             print(
