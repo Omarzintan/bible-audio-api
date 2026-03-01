@@ -238,6 +238,8 @@ class AudioSynthesis:
         Create verse timestamps from forced alignment data.
         Maps verse boundaries to word-level timestamps using word-to-text matching.
         """
+        print("🚨🚨🚨 METHOD STARTED: create_aligned_timestamps_from_forced_alignment 🚨🚨🚨")
+
         if not alignment_data or "words" not in alignment_data:
             print("⚠️ No alignment data available, using dummy timestamps")
             return self._create_dummy_timestamps(book_id, chapter_num, verses, audio_path)
@@ -265,15 +267,39 @@ class AudioSynthesis:
         # Create the full spoken text from word timeline (without spaces)
         spoken_text = "".join([word["text"] for word in word_timeline])
         print(f"📝 Spoken text length: {len(spoken_text)} characters")
+        print(f"📝 Full spoken text: '{spoken_text}'")
+        print(f"📝 Spoken text first 200 chars: '{spoken_text[:200]}...'")
+        print(f"📝 Spoken text last 200 chars: '...{spoken_text[-200:]}'")
 
-        # Create normalized verse text (remove spaces and line breaks only)
+        # Create normalized verse text (match ElevenLabs behavior)
         def normalize_text(text):
-            """Normalize text by removing spaces and line breaks only"""
+            """Normalize text to match ElevenLabs TTS behavior"""
             # Remove line breaks and extra whitespace
             text = ' '.join(text.split())  # Normalize whitespace
-            # Remove spaces between words (to match spoken text)
-            text = text.replace(" ", "")
-            return text  # Keep original case and punctuation
+
+            # Process text to match ElevenLabs behavior:
+            # - Remove spaces between words outside parentheses
+            # - Keep spaces inside parentheses
+
+            result = ""
+            in_parentheses = False
+
+            for char in text:
+                if char == '(':
+                    in_parentheses = True
+                    result += char
+                elif char == ')':
+                    in_parentheses = False
+                    result += char
+                elif char == ' ':
+                    # Keep spaces inside parentheses, remove outside
+                    if in_parentheses:
+                        result += char
+                    # else: skip spaces outside parentheses
+                else:
+                    result += char
+
+            return result
 
         normalized_verses = [normalize_text(verse) for verse in verses]
         print(f"📝 Original verses: {len(verses)}")
@@ -353,4 +379,3 @@ class AudioSynthesis:
             current_word_index = end_word_index + 1
 
         return verse_timestamps
-
