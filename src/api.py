@@ -1,17 +1,18 @@
+from src.database import VerseTimestamp, init_database
+from src.config import settings
 from typing import Optional
 from sqlalchemy.orm import sessionmaker
 from pydub import AudioSegment
 from fastapi.responses import FileResponse, StreamingResponse
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response, Path
 import io
 import os
 import sys
 import uvicorn
+import re
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.config import settings
-from src.database import VerseTimestamp, init_database
 
 app = FastAPI(title="Bible Audio API", version="1.0.0")
 
@@ -45,48 +46,178 @@ async def root():
     return {"message": "Bible Audio API", "version": "1.0.0"}
 
 
-@app.get("/api/verses/{book}/{chapter}/{verse}/audio")
-async def get_verse_audio(book: str, chapter: int, verse: int):
+@app.get("/api/verses/{book}/{chapter}/{verse_range}/audio")
+async def get_verse_audio(
+    book: str,
+    chapter: int,
+    verse_range: str = Path(..., regex=r'^\d+(?:-\d+)?$')
+):
     """
-    Stream audio for a specific verse.
+    Stream audio for a specific verse or range of verses.
 
-    Example: /api/verses/john/1/1/audio
+    Returns audio from the start time of the first verse to the end time of the last verse.
+
+    Example: /api/verses/john/1/1-5/audio (verses 1 through 5)
+    Example: /api/verses/john/1/10-15/audio (verses 10 through 15)
+    Example: /api/verses/john/1/1/audio (verse 1)
     """
-    verse_ref = f"{book}.{chapter}.{verse}"
+    # Parse the verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
+    try:
+        if '-' in verse_range:
+            start_verse, end_verse = map(int, verse_range.split('-'))
+        else:
+            # Handle single verse case
+            start_verse = end_verse = int(verse_range)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid verse range format: {verse_range}. Use format like '1-5' or '1'"
+        )
+
+    if start_verse > end_verse:
+        raise HTTPException(
+            status_code=400, detail="Start verse cannot be greater than end verse"
+        )
 
     db = SessionLocal()
     try:
-        verse_timestamp = db.query(VerseTimestamp).filter(
-            VerseTimestamp.verse_ref == verse_ref
-        ).first()
+        # Query all verses in the range
+        verse_refs = [f"{book}.{chapter}.{v}" for v in range(
+            start_verse, end_verse + 1)]
+        verses = db.query(VerseTimestamp).filter(
+            VerseTimestamp.verse_ref.in_(verse_refs)
+        ).order_by(VerseTimestamp.verse_ref).all()
 
-        if not verse_timestamp:
+        if not verses:
             raise HTTPException(
-                status_code=404, detail=f"Verse {verse_ref} not found")
+                status_code=404,
+                detail=f"Verses {book} {chapter}:{start_verse}-{end_verse} not found"
+            )
 
-        if not os.path.exists(verse_timestamp.file_path):
+        # Check if we found all requested verses
+        found_verses = len(verses)
+        expected_verses = end_verse - start_verse + 1
+        if found_verses != expected_verses:
+            missing_verses = expected_verses - found_verses
+            raise HTTPException(
+                status_code=404,
+                detail=f"Only {found_verses} verses found. {missing_verses} verses missing in range {book} {chapter}:{start_verse}-{end_verse}"
+            )
+
+        # Get the first and last verses for the range
+        first_verse = verses[0]
+        last_verse = verses[-1]
+
+        if not os.path.exists(first_verse.file_path):
             raise HTTPException(status_code=404, detail="Audio file not found")
 
         # Load the full chapter audio
-        audio = AudioSegment.from_mp3(verse_timestamp.file_path)
+        audio = AudioSegment.from_mp3(first_verse.file_path)
 
-        # Extract the verse segment
-        start_ms = verse_timestamp.start_ms
-        end_ms = verse_timestamp.end_ms
-        verse_audio = audio[start_ms:end_ms]
+        # Extract the range segment (from start of first verse to end of last verse)
+        start_ms = first_verse.start_ms
+        end_ms = last_verse.end_ms
+        range_audio = audio[start_ms:end_ms]
 
         # Convert to bytes for streaming
         buffer = io.BytesIO()
-        verse_audio.export(buffer, format="mp3")
+        range_audio.export(buffer, format="mp3")
         buffer.seek(0)
+
+        # Create a descriptive filename
+        range_filename = f"{book}_{chapter}_{start_verse}-{end_verse}.mp3"
 
         return StreamingResponse(
             io.BytesIO(buffer.read()),
             media_type="audio/mpeg",
             headers={
-                "Content-Disposition": f"inline; filename={verse_ref}.mp3"
+                "Content-Disposition": f"inline; filename={range_filename}"
             }
         )
+    finally:
+        db.close()
+
+
+@app.get("/api/verses/{book}/{chapter}/{verse_range}/info")
+async def get_verse_info(
+    book: str,
+    chapter: int,
+    verse_range: str = Path(..., regex=r'^\d+(?:-\d+)?$')
+):
+    """
+    Get timing information for a specific verse or range of verses.
+
+    Example: /api/verses/john/1/1-5/info
+    Example: /api/verses/john/1/1/info
+    """
+    # Parse the verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
+    try:
+        if '-' in verse_range:
+            start_verse, end_verse = map(int, verse_range.split('-'))
+        else:
+            # Handle single verse case
+            start_verse = end_verse = int(verse_range)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid verse range format: {verse_range}. Use format like '1-5' or '1'"
+        )
+
+    if start_verse > end_verse:
+        raise HTTPException(
+            status_code=400, detail="Start verse cannot be greater than end verse"
+        )
+
+    db = SessionLocal()
+    try:
+        # Query all verses in the range
+        verse_refs = [f"{book}.{chapter}.{v}" for v in range(
+            start_verse, end_verse + 1)]
+        verses = db.query(VerseTimestamp).filter(
+            VerseTimestamp.verse_ref.in_(verse_refs)
+        ).order_by(VerseTimestamp.verse_ref).all()
+
+        if not verses:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Verses {book} {chapter}:{start_verse}-{end_verse} not found"
+            )
+
+        # Check if we found all requested verses
+        found_verses = len(verses)
+        expected_verses = end_verse - start_verse + 1
+        if found_verses != expected_verses:
+            missing_verses = expected_verses - found_verses
+            raise HTTPException(
+                status_code=404,
+                detail=f"Only {found_verses} verses found. {missing_verses} verses missing in range {book} {chapter}:{start_verse}-{end_verse}"
+            )
+
+        # Calculate range timing
+        first_verse = verses[0]
+        last_verse = verses[-1]
+        total_duration = last_verse.end_ms - first_verse.start_ms
+
+        return {
+            "book": book,
+            "chapter": chapter,
+            "start_verse": start_verse,
+            "end_verse": end_verse,
+            "verse_count": found_verses,
+            "start_ms": first_verse.start_ms,
+            "end_ms": last_verse.end_ms,
+            "total_duration_ms": total_duration,
+            "verses": [
+                {
+                    "verse_ref": verse.verse_ref,
+                    "start_ms": verse.start_ms,
+                    "end_ms": verse.end_ms,
+                    "duration_ms": verse.end_ms - verse.start_ms,
+                    "qa_status": verse.qa_status.value if verse.qa_status else None
+                }
+                for verse in verses
+            ]
+        }
     finally:
         db.close()
 
@@ -108,38 +239,6 @@ async def get_chapter_audio(book: str, chapter: int):
         media_type="audio/mpeg",
         filename=f"{book}_{chapter}.mp3"
     )
-
-
-@app.get("/api/verses/{book}/{chapter}/{verse}/info")
-async def get_verse_info(book: str, chapter: int, verse: int):
-    """
-    Get timing information for a specific verse.
-
-    Example: /api/verses/john/1/1/info
-    """
-    verse_ref = f"{book}.{chapter}.{verse}"
-
-    db = SessionLocal()
-    try:
-        verse_timestamp = db.query(VerseTimestamp).filter(
-            VerseTimestamp.verse_ref == verse_ref
-        ).first()
-
-        if not verse_timestamp:
-            raise HTTPException(
-                status_code=404, detail=f"Verse {verse_ref} not found")
-
-        return {
-            "verse_ref": verse_timestamp.verse_ref,
-            "file_path": verse_timestamp.file_path,
-            "start_ms": verse_timestamp.start_ms,
-            "end_ms": verse_timestamp.end_ms,
-            "duration_ms": verse_timestamp.end_ms - verse_timestamp.start_ms,
-            "wer_score": verse_timestamp.wer_score,
-            "qa_status": verse_timestamp.qa_status.value if verse_timestamp.qa_status else None
-        }
-    finally:
-        db.close()
 
 
 @app.get("/api/chapters/{book}/{chapter}/verses")

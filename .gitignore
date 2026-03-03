@@ -49,3 +49,4 @@ audio/*.mp3
 
 # Logs
 *.log
+bible_audio.db
