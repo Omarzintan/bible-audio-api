@@ -12,6 +12,7 @@ from typing import List, Dict, Optional
 from sqlalchemy.orm import sessionmaker
 from elevenlabs import ElevenLabs
 from pydub import AudioSegment
+from src.database import save_word_timestamps
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -88,43 +89,6 @@ class AudioSynthesis:
             })
 
         return timestamps
-
-    def save_timestamps_to_db(self, timestamps: List[Dict]):
-        """Save verse timestamps to database."""
-        engine = init_database(settings.database_url)
-        session = get_session(engine)
-
-        try:
-            for timestamp in timestamps:
-                # Check if record exists and update, or create new
-                existing = session.query(VerseTimestamp).filter(
-                    VerseTimestamp.verse_ref == timestamp["verse_ref"]
-                ).first()
-
-                if existing:
-                    # Update existing record
-                    existing.start_ms = timestamp["start_ms"]
-                    existing.end_ms = timestamp["end_ms"]
-                    existing.file_path = timestamp["file_path"]
-                else:
-                    # Create new record
-                    verse_record = VerseTimestamp(
-                        verse_ref=timestamp["verse_ref"],
-                        file_path=timestamp["file_path"],
-                        start_ms=timestamp["start_ms"],
-                        end_ms=timestamp["end_ms"]
-                    )
-                    session.add(verse_record)
-
-            session.commit()
-            print(f"💾 Updated {len(timestamps)} verse timestamps")
-
-        except Exception as e:
-            session.rollback()
-            print(f"❌ Error saving timestamps: {e}")
-            raise
-        finally:
-            session.close()
 
     async def synthesize_chapter(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
         """
@@ -313,6 +277,7 @@ class AudioSynthesis:
 
         # Find verse boundaries using word-to-text matching
         verse_timestamps = []
+        word_timestamps = []
         current_word_index = 0
 
         for i, verse in enumerate(verses):
@@ -336,8 +301,19 @@ class AudioSynthesis:
 
             # Map character positions to word indices
             char_count = 0
+            verse_words = []
+
             for j, word in enumerate(word_timeline):
                 word_end_pos = char_count + len(word["text"])
+
+                # Check if this word belongs to the current verse
+                if (char_count >= verse_start_pos and char_count < verse_end_pos):
+                    verse_words.append({
+                        "word": word["text"],  # Changed from "text" to "word"
+                        "start_ms": word["start_ms"],
+                        "end_ms": word["end_ms"],
+                        "word_index": j
+                    })
 
                 # Find start word
                 if verse_start_ms is None and verse_start_pos < word_end_pos:
@@ -358,16 +334,29 @@ class AudioSynthesis:
             if verse_end_ms is None:
                 verse_end_ms = verse_start_ms + 3000  # Default 3 seconds
 
+            # Create verse timestamp
             verse_timestamps.append({
                 "verse_ref": verse_ref,
                 "file_path": audio_path,
                 "start_ms": verse_start_ms,
-                "end_ms": verse_end_ms
+                "end_ms": verse_end_ms,
+                "word_count": len(verse_words),
+                "words": verse_words  # Include word-level data
             })
 
+            # Also add to word_timestamps list for easier access
+            for word_data in verse_words:
+                word_timestamps.append({
+                    "verse_ref": verse_ref,
+                    # Changed from word_data["text"]
+                    "word": word_data["word"],
+                    "start_ms": word_data["start_ms"],
+                    "end_ms": word_data["end_ms"],
+                    "word_index": word_data["word_index"]
+                })
+
             # Show the words that were used for this verse
-            verse_words = word_timeline[start_word_index:end_word_index+1]
-            verse_word_text = "".join([w["text"] for w in verse_words])
+            verse_word_text = "".join([w["word"] for w in verse_words])
             print(f"📌 {verse_ref}: {verse_start_ms}ms - {verse_end_ms}ms")
             print(f"    Words: {len(verse_words)} words")
             print(
@@ -378,4 +367,47 @@ class AudioSynthesis:
             # Update for next verse
             current_word_index = end_word_index + 1
 
-        return verse_timestamps
+        return {
+            "verse_timestamps": verse_timestamps,
+            "word_timestamps": word_timestamps,
+            "total_verses": len(verse_timestamps),
+            "total_words": len(word_timestamps)
+        }
+
+    def save_timestamps_to_database(self, timestamps_data: dict, database_url: str = "sqlite:///data/bible_audio.db"):
+        """Save both verse and word timestamps to database using SQLAlchemy"""
+        from src.database import init_database, get_session, save_word_timestamps, VerseTimestamp
+
+        # Initialize database
+        engine = init_database(database_url)
+        session = get_session(engine)
+
+        try:
+            # Save verse timestamps
+            for verse_data in timestamps_data["verse_timestamps"]:
+                verse_timestamp = VerseTimestamp(
+                    verse_ref=verse_data["verse_ref"],
+                    file_path=verse_data["file_path"],
+                    start_ms=verse_data["start_ms"],
+                    end_ms=verse_data["end_ms"],
+                    qa_status="passed"  # Mark as passed since it's from forced alignment
+                )
+
+                # Use merge to handle existing records (upsert)
+                session.merge(verse_timestamp)
+
+                # Save word timestamps for this verse
+                if "words" in verse_data:
+                    save_word_timestamps(
+                        session, verse_data["verse_ref"], verse_data["words"])
+
+            session.commit()
+            print(
+                f"✅ Saved {timestamps_data['total_verses']} verses and {timestamps_data['total_words']} words to database")
+
+        except Exception as e:
+            session.rollback()
+            print(f"❌ Error saving timestamps to database: {e}")
+            raise
+        finally:
+            session.close()

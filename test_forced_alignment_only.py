@@ -43,14 +43,16 @@ def test_forced_alignment_only():
                     break
 
             if not john_id:
-                print(f"❌ John book not found. Available books: {available_books}")
+                print(
+                    f"❌ John book not found. Available books: {available_books}")
                 return
 
             print(f"🎯 Using John book ID: {john_id}")
             metadata = ingestion.get_chapter_metadata(john_id, 1)
             verses = metadata["verses"]
 
-            print(f"✅ Loaded {len(verses)} verses from John Chapter {metadata['chapter_num']}")
+            print(
+                f"✅ Loaded {len(verses)} verses from John Chapter {metadata['chapter_num']}")
     except Exception as e:
         print(f"❌ Error loading Bible text: {e}")
         return
@@ -71,7 +73,8 @@ def test_forced_alignment_only():
 
         if alignment_data and "words" in alignment_data:
             words = alignment_data["words"]
-            print(f"✅ Forced alignment successful! Found {len(words)} word alignments")
+            print(
+                f"✅ Forced alignment successful! Found {len(words)} word alignments")
 
             # Show first few word alignments
             print("\n📊 Sample word alignments:")
@@ -82,24 +85,41 @@ def test_forced_alignment_only():
                 start_ms = int(start_sec * 1000)
                 end_ms = int(end_sec * 1000)
                 loss = word.get("loss", 0)
-                print(f"  {i+1}: '{word_text}' - {start_ms}ms to {end_ms}ms (loss: {loss:.4f})")
+                print(
+                    f"  {i+1}: '{word_text}' - {start_ms}ms to {end_ms}ms (loss: {loss:.4f})")
 
             # Create verse timestamps from forced alignment
             print("\n📌 Creating verse timestamps from forced alignment...")
-            verse_timestamps = synthesis.create_aligned_timestamps_from_forced_alignment(
+            timestamps_data = synthesis.create_aligned_timestamps_from_forced_alignment(
                 john_id, 1, verses, audio_file, alignment_data)
+
+            # Extract verse timestamps for display
+            verse_timestamps = timestamps_data["verse_timestamps"]
+            word_timestamps = timestamps_data["word_timestamps"]
 
             # Show sample verse timestamps
             print("\n📋 Sample verse timestamps:")
             for i, ts in enumerate(verse_timestamps[:5]):
                 duration = ts['end_ms'] - ts['start_ms']
-                print(f"  {ts['verse_ref']}: {ts['start_ms']}ms - {ts['end_ms']}ms ({duration}ms)")
+                word_count = ts.get('word_count', 0)
+                print(
+                    f"  {ts['verse_ref']}: {ts['start_ms']}ms - {ts['end_ms']}ms ({duration}ms, {word_count} words)")
             if len(verse_timestamps) > 5:
                 print(f"  ... and {len(verse_timestamps) - 5} more")
 
+            # Show word timestamp summary
+            print(f"\n📊 Generated {len(word_timestamps)} word timestamps")
+            if word_timestamps:
+                print("📝 Sample word timestamps:")
+                for i, word in enumerate(word_timestamps[:5]):
+                    print(
+                        f"  {word['word']}: {word['start_ms']}ms - {word['end_ms']}ms ({word['verse_ref']})")
+                if len(word_timestamps) > 5:
+                    print(f"  ... and {len(word_timestamps) - 5} more")
+
             # Save timestamps to database
             print("\n💾 Saving timestamps to database...")
-            synthesis.save_timestamps_to_db(verse_timestamps)
+            synthesis.save_timestamps_to_database(timestamps_data)
 
             print("\n🎉 Forced alignment test completed successfully!")
             print(f"📁 Used audio file: {audio_file}")

@@ -5,6 +5,7 @@ from sqlalchemy.orm import sessionmaker
 from pydub import AudioSegment
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi import FastAPI, HTTPException, Response, Path
+from src.database import get_verse_with_words
 import io
 import os
 import sys
@@ -142,13 +143,17 @@ async def get_verse_audio(
 async def get_verse_info(
     book: str,
     chapter: int,
-    verse_range: str = Path(..., regex=r'^\d+(?:-\d+)?$')
+    verse_range: str = Path(..., regex=r'^\d+(?:-\d+)?$'),
+    include_words: bool = False
 ):
     """
     Get timing information for a specific verse or range of verses.
 
+    Query Parameters:
+    - include_words: Set to True to include word-level timestamps
+
     Example: /api/verses/john/1/1-5/info
-    Example: /api/verses/john/1/1/info
+    Example: /api/verses/john/1/1/info?include_words=true
     """
     # Parse the verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
     try:
@@ -173,51 +178,128 @@ async def get_verse_info(
         # Query all verses in the range
         verse_refs = [f"{book}.{chapter}.{v}" for v in range(
             start_verse, end_verse + 1)]
-        verses = db.query(VerseTimestamp).filter(
-            VerseTimestamp.verse_ref.in_(verse_refs)
-        ).order_by(VerseTimestamp.verse_ref).all()
 
-        if not verses:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Verses {book} {chapter}:{start_verse}-{end_verse} not found"
-            )
+        if include_words:
+            # Use get_verse_with_words to include word timestamps
+            verses_with_words = []
+            total_words = 0
 
-        # Check if we found all requested verses
-        found_verses = len(verses)
-        expected_verses = end_verse - start_verse + 1
-        if found_verses != expected_verses:
-            missing_verses = expected_verses - found_verses
-            raise HTTPException(
-                status_code=404,
-                detail=f"Only {found_verses} verses found. {missing_verses} verses missing in range {book} {chapter}:{start_verse}-{end_verse}"
-            )
+            for verse_ref in verse_refs:
+                verse = get_verse_with_words(db, verse_ref)
+                if verse:
+                    verses_with_words.append(verse)
+                    total_words += len(verse.words)
 
-        # Calculate range timing
-        first_verse = verses[0]
-        last_verse = verses[-1]
-        total_duration = last_verse.end_ms - first_verse.start_ms
+            if not verses_with_words:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Verses {book} {chapter}:{start_verse}-{end_verse} not found"
+                )
 
-        return {
-            "book": book,
-            "chapter": chapter,
-            "start_verse": start_verse,
-            "end_verse": end_verse,
-            "verse_count": found_verses,
-            "start_ms": first_verse.start_ms,
-            "end_ms": last_verse.end_ms,
-            "total_duration_ms": total_duration,
-            "verses": [
-                {
+            # Check if we found all requested verses
+            found_verses = len(verses_with_words)
+            expected_verses = end_verse - start_verse + 1
+            if found_verses != expected_verses:
+                missing_verses = expected_verses - found_verses
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Only {found_verses} verses found. {missing_verses} verses missing in range {book} {chapter}:{start_verse}-{end_verse}"
+                )
+
+            # Calculate range timing
+            first_verse = verses_with_words[0]
+            last_verse = verses_with_words[-1]
+            total_duration = last_verse.end_ms - first_verse.start_ms
+
+            # Build response with word data
+            verses_data = []
+            for verse in verses_with_words:
+                verse_data = {
                     "verse_ref": verse.verse_ref,
                     "start_ms": verse.start_ms,
                     "end_ms": verse.end_ms,
                     "duration_ms": verse.end_ms - verse.start_ms,
-                    "qa_status": verse.qa_status.value if verse.qa_status else None
+                    # Handle String instead of Enum
+                    "qa_status": verse.qa_status if verse.qa_status else None,
+                    "word_count": len(verse.words)
                 }
-                for verse in verses
-            ]
-        }
+
+                # Add word timestamps if requested
+                if include_words and verse.words:
+                    verse_data["words"] = [
+                        {
+                            "word": word.word,
+                            "start_ms": word.start_ms,
+                            "end_ms": word.end_ms,
+                            "word_index": word.word_index,
+                            "confidence_score": word.confidence_score
+                        }
+                        for word in verse.words
+                    ]
+
+                verses_data.append(verse_data)
+
+            return {
+                "book": book,
+                "chapter": chapter,
+                "start_verse": start_verse,
+                "end_verse": end_verse,
+                "verse_count": found_verses,
+                "total_words": total_words,
+                "start_ms": first_verse.start_ms,
+                "end_ms": last_verse.end_ms,
+                "total_duration_ms": total_duration,
+                "verses": verses_data
+            }
+
+        else:
+            # Original logic without words (backward compatible)
+            verses = db.query(VerseTimestamp).filter(
+                VerseTimestamp.verse_ref.in_(verse_refs)
+            ).order_by(VerseTimestamp.verse_ref).all()
+
+            if not verses:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Verses {book} {chapter}:{start_verse}-{end_verse} not found"
+                )
+
+            # Check if we found all requested verses
+            found_verses = len(verses)
+            expected_verses = end_verse - start_verse + 1
+            if found_verses != expected_verses:
+                missing_verses = expected_verses - found_verses
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Only {found_verses} verses found. {missing_verses} verses missing in range {book} {chapter}:{start_verse}-{end_verse}"
+                )
+
+            # Calculate range timing
+            first_verse = verses[0]
+            last_verse = verses[-1]
+            total_duration = last_verse.end_ms - first_verse.start_ms
+
+            return {
+                "book": book,
+                "chapter": chapter,
+                "start_verse": start_verse,
+                "end_verse": end_verse,
+                "verse_count": found_verses,
+                "start_ms": first_verse.start_ms,
+                "end_ms": last_verse.end_ms,
+                "total_duration_ms": total_duration,
+                "verses": [
+                    {
+                        "verse_ref": verse.verse_ref,
+                        "start_ms": verse.start_ms,
+                        "end_ms": verse.end_ms,
+                        "duration_ms": verse.end_ms - verse.start_ms,
+                        # Handle String instead of Enum
+                        "qa_status": verse.qa_status if verse.qa_status else None
+                    }
+                    for verse in verses
+                ]
+            }
     finally:
         db.close()
 
@@ -264,7 +346,8 @@ async def get_chapter_verses(book: str, chapter: int):
                 "start_ms": verse.start_ms,
                 "end_ms": verse.end_ms,
                 "duration_ms": verse.end_ms - verse.start_ms,
-                "qa_status": verse.qa_status.value if verse.qa_status else None
+                # Handle String instead of Enum
+                "qa_status": verse.qa_status if verse.qa_status else None
             }
             for verse in verses
         ]
