@@ -97,25 +97,32 @@ def get_verse_audio(verse_range):
         if not first_verse or not last_verse:
             return jsonify({"error": f"Verse {verse_range} not found"}), 404
 
-        audio_file = "john_1.mp3"
+        audio_file = "john_1.mp4"
         if not os.path.exists(audio_file):
-            return jsonify({"error": "Audio file not found"}), 404
+            # Fallback to MP3 if MP4 doesn't exist
+            audio_file = "john_1.mp3"
+            if not os.path.exists(audio_file):
+                return jsonify({"error": "Audio file not found"}), 404
 
-        # Load and process audio
-        audio = AudioSegment.from_mp3(audio_file)
+        # Load and process audio (handle both MP3 and MP4)
+        if audio_file.endswith('.mp4'):
+            audio = AudioSegment.from_file(audio_file, format="mp4")
+        else:
+            audio = AudioSegment.from_mp3(audio_file)
         start_ms = first_verse["start_ms"]
         end_ms = last_verse["end_ms"]
         range_audio = audio[start_ms:end_ms]
 
         buffer = io.BytesIO()
-        range_audio.export(buffer, format="mp3")
+        # Convert to MP4 for better seeking
+        range_audio.export(buffer, format="mp4")
         buffer.seek(0)
 
         return Response(
             buffer.read(),
-            mimetype="audio/mpeg",
+            mimetype="video/mp4",  # MP4 MIME type
             headers={
-                "Content-Disposition": f"inline; filename=john_1_{start_verse}-{end_verse}.mp3"}
+                "Content-Disposition": f"inline; filename=john_1_{start_verse}-{end_verse}.mp4"}
         )
     finally:
         conn.close()

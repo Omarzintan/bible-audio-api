@@ -112,25 +112,28 @@ async def get_verse_audio(
         if not os.path.exists(first_verse.file_path):
             raise HTTPException(status_code=404, detail="Audio file not found")
 
-        # Load the full chapter audio
-        audio = AudioSegment.from_mp3(first_verse.file_path)
+        # Load the full chapter audio (handle both MP3 and MP4)
+        if first_verse.file_path.endswith('.mp4'):
+            audio = AudioSegment.from_file(first_verse.file_path, format="mp4")
+        else:
+            audio = AudioSegment.from_mp3(first_verse.file_path)
 
         # Extract the range segment (from start of first verse to end of last verse)
         start_ms = first_verse.start_ms
         end_ms = last_verse.end_ms
         range_audio = audio[start_ms:end_ms]
 
-        # Convert to bytes for streaming
+        # Convert to MP4 for better seeking support
         buffer = io.BytesIO()
-        range_audio.export(buffer, format="mp3")
+        range_audio.export(buffer, format="mp4")
         buffer.seek(0)
 
         # Create a descriptive filename
-        range_filename = f"{book}_{chapter}_{start_verse}-{end_verse}.mp3"
+        range_filename = f"{book}_{chapter}_{start_verse}-{end_verse}.mp4"
 
         return StreamingResponse(
             io.BytesIO(buffer.read()),
-            media_type="audio/mpeg",
+            media_type="video/mp4",
             headers={
                 "Content-Disposition": f"inline; filename={range_filename}"
             }
@@ -311,15 +314,24 @@ async def get_chapter_audio(book: str, chapter: int):
 
     Example: /api/chapters/john/1/audio
     """
-    file_path = f"{settings.audio_storage_path}/{book}_{chapter}.mp3"
+    file_path = f"{settings.audio_storage_path}/{book}_{chapter}.mp4"
 
     if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Chapter audio not found")
+        # Fallback to MP3 if MP4 doesn't exist
+        file_path = f"{settings.audio_storage_path}/{book}_{chapter}.mp3"
+        if not os.path.exists(file_path):
+            raise HTTPException(
+                status_code=404, detail="Chapter audio not found")
+        media_type = "audio/mpeg"
+        filename = f"{book}_{chapter}.mp3"
+    else:
+        media_type = "video/mp4"
+        filename = f"{book}_{chapter}.mp4"
 
     return FileResponse(
         file_path,
-        media_type="audio/mpeg",
-        filename=f"{book}_{chapter}.mp3"
+        media_type=media_type,
+        filename=filename
     )
 
 

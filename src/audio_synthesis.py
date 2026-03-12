@@ -46,6 +46,17 @@ class AudioSynthesis:
 
         print(f"✅ Audio saved to: {audio_path}")
 
+        # Convert MP3 to MP4 for better seeking support
+        mp4_path = f"./audio/{book_id}_{chapter_num}.mp4"
+        try:
+            from pydub import AudioSegment
+            audio = AudioSegment.from_mp3(audio_path)
+            audio.export(mp4_path, format="mp4")
+            print(f"✅ Audio converted to MP4: {mp4_path}")
+        except Exception as e:
+            print(f"⚠️ Could not convert to MP4, using MP3: {e}")
+            mp4_path = audio_path  # Fallback to MP3
+
         # For now, return dummy timestamps - we'll replace with forced alignment later
         verse_timestamps = self._create_dummy_timestamps(
             book_id, chapter_num, verses, audio_path)
@@ -152,6 +163,14 @@ class AudioSynthesis:
             with open(audio_path, "rb") as f:
                 audio_data = f.read()
 
+            # Determine MIME type based on file extension
+            if audio_path.endswith('.mp4'):
+                mime_type = "video/mp4"
+                filename = "audio.mp4"
+            else:
+                mime_type = "audio/mpeg"
+                filename = "audio.mp3"
+
             # Prepare the request
             url = "https://api.elevenlabs.io/v1/forced-alignment"
             headers = {
@@ -161,7 +180,7 @@ class AudioSynthesis:
 
             # Create multipart form data
             files = {
-                "file": ("audio.mp3", audio_data, "audio/mpeg")
+                "file": (filename, audio_data, mime_type)
             }
 
             data = {
