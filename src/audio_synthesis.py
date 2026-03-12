@@ -46,16 +46,17 @@ class AudioSynthesis:
 
         print(f"✅ Audio saved to: {audio_path}")
 
-        # Convert MP3 to MP4 for better seeking support
-        mp4_path = f"./audio/{book_id}_{chapter_num}.mp4"
+        # Convert MP3 to M4A for better seeking support and universal compatibility
+        m4a_path = f"./audio/{book_id}_{chapter_num}.m4a"
         try:
             from pydub import AudioSegment
             audio = AudioSegment.from_mp3(audio_path)
-            audio.export(mp4_path, format="mp4")
-            print(f"✅ Audio converted to MP4: {mp4_path}")
+            # M4A = MP4 container with AAC audio
+            audio.export(m4a_path, format="mp4", codec="aac")
+            print(f"✅ Audio converted to M4A: {m4a_path}")
         except Exception as e:
-            print(f"⚠️ Could not convert to MP4, using MP3: {e}")
-            mp4_path = audio_path  # Fallback to MP3
+            print(f"⚠️ Could not convert to M4A, using MP3: {e}")
+            m4a_path = audio_path  # Fallback to MP3
 
         # For now, return dummy timestamps - we'll replace with forced alignment later
         verse_timestamps = self._create_dummy_timestamps(
@@ -164,9 +165,9 @@ class AudioSynthesis:
                 audio_data = f.read()
 
             # Determine MIME type based on file extension
-            if audio_path.endswith('.mp4'):
-                mime_type = "video/mp4"
-                filename = "audio.mp4"
+            if audio_path.endswith('.m4a'):
+                mime_type = "audio/mp4"
+                filename = "audio.m4a"
             else:
                 mime_type = "audio/mpeg"
                 filename = "audio.mp3"

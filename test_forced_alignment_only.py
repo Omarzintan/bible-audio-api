@@ -23,8 +23,8 @@ def test_forced_alignment_only():
         return
 
     # Check for existing audio file
-    # Use MP4 file for better seeking support
-    audio_file = "./audio/john_1.mp4"
+    # Use M4A file for better seeking support and universal compatibility
+    audio_file = "./audio/john_1.m4a"
     if not os.path.exists(audio_file):
         print(f"❌ Audio file not found: {audio_file}")
         print("Please run 'python pilot_alignment.py' first to generate audio")

@@ -97,15 +97,15 @@ def get_verse_audio(verse_range):
         if not first_verse or not last_verse:
             return jsonify({"error": f"Verse {verse_range} not found"}), 404
 
-        audio_file = "john_1.mp4"
+        audio_file = "john_1.m4a"
         if not os.path.exists(audio_file):
-            # Fallback to MP3 if MP4 doesn't exist
+            # Fallback to MP3 if M4A doesn't exist
             audio_file = "john_1.mp3"
             if not os.path.exists(audio_file):
                 return jsonify({"error": "Audio file not found"}), 404
 
-        # Load and process audio (handle both MP3 and MP4)
-        if audio_file.endswith('.mp4'):
+        # Load and process audio (handle both MP3 and M4A)
+        if audio_file.endswith('.m4a'):
             audio = AudioSegment.from_file(audio_file, format="mp4")
         else:
             audio = AudioSegment.from_mp3(audio_file)
@@ -114,15 +114,18 @@ def get_verse_audio(verse_range):
         range_audio = audio[start_ms:end_ms]
 
         buffer = io.BytesIO()
-        # Convert to MP4 for better seeking
-        range_audio.export(buffer, format="mp4")
+
+        # ✅ FIX: Always export as AAC for consistency
+        # pydub converts everything to WAV internally, so we need to encode to AAC
+        range_audio.export(buffer, format="mp4", codec="aac")
+
         buffer.seek(0)
 
         return Response(
             buffer.read(),
-            mimetype="video/mp4",  # MP4 MIME type
+            mimetype="audio/x-m4a",  # M4A MIME type
             headers={
-                "Content-Disposition": f"inline; filename=john_1_{start_verse}-{end_verse}.mp4"}
+                "Content-Disposition": f"inline; filename=john_1_{start_verse}-{end_verse}.m4a"}
         )
     finally:
         conn.close()
@@ -316,15 +319,15 @@ def search_words(search_term):
 
 @app.route('/api/chapters/john/1/audio')
 def get_chapter_audio():
-    audio_file = "john_1.mp3"
+    audio_file = "john_1.m4a"
 
     if not os.path.exists(audio_file):
         return jsonify({"error": "Chapter audio not found"}), 404
 
     return send_file(
         audio_file,
-        mimetype="audio/mpeg",
-        download_name="john_1.mp3"
+        mimetype="audio/x-m4a",
+        download_name="john_1.m4a"
     )
 
 
@@ -354,17 +357,17 @@ def get_chapter_verses():
         conn.close()
 
 
-@app.route('/audio/john_1.mp3')
+@app.route('/audio/john_1.m4a')
 def serve_audio():
-    audio_file = "john_1.mp3"
+    audio_file = "john_1.m4a"
 
     if not os.path.exists(audio_file):
         return jsonify({"error": "Audio file not found"}), 404
 
     return send_file(
         audio_file,
-        mimetype="audio/mpeg",
-        download_name="john_1.mp3"
+        mimetype="audio/x-m4a",
+        download_name="john_1.m4a"
     )
 
 

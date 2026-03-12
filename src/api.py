@@ -112,8 +112,8 @@ async def get_verse_audio(
         if not os.path.exists(first_verse.file_path):
             raise HTTPException(status_code=404, detail="Audio file not found")
 
-        # Load the full chapter audio (handle both MP3 and MP4)
-        if first_verse.file_path.endswith('.mp4'):
+        # Load the full chapter audio (handle both MP3 and M4A)
+        if first_verse.file_path.endswith('.m4a'):
             audio = AudioSegment.from_file(first_verse.file_path, format="mp4")
         else:
             audio = AudioSegment.from_mp3(first_verse.file_path)
@@ -123,17 +123,21 @@ async def get_verse_audio(
         end_ms = last_verse.end_ms
         range_audio = audio[start_ms:end_ms]
 
-        # Convert to MP4 for better seeking support
+        # Convert to M4A for better seeking support and universal compatibility
         buffer = io.BytesIO()
-        range_audio.export(buffer, format="mp4")
+
+        # ✅ FIX: Always export as AAC for consistency
+        # pydub converts everything to WAV internally, so we need to encode to AAC
+        range_audio.export(buffer, format="mp4", codec="aac")
+
         buffer.seek(0)
 
         # Create a descriptive filename
-        range_filename = f"{book}_{chapter}_{start_verse}-{end_verse}.mp4"
+        range_filename = f"{book}_{chapter}_{start_verse}-{end_verse}.m4a"
 
         return StreamingResponse(
             io.BytesIO(buffer.read()),
-            media_type="video/mp4",
+            media_type="audio/x-m4a",  # M4A uses audio/x-m4a MIME type
             headers={
                 "Content-Disposition": f"inline; filename={range_filename}"
             }
@@ -314,10 +318,10 @@ async def get_chapter_audio(book: str, chapter: int):
 
     Example: /api/chapters/john/1/audio
     """
-    file_path = f"{settings.audio_storage_path}/{book}_{chapter}.mp4"
+    file_path = f"{settings.audio_storage_path}/{book}_{chapter}.m4a"
 
     if not os.path.exists(file_path):
-        # Fallback to MP3 if MP4 doesn't exist
+        # Fallback to MP3 if M4A doesn't exist
         file_path = f"{settings.audio_storage_path}/{book}_{chapter}.mp3"
         if not os.path.exists(file_path):
             raise HTTPException(
@@ -325,8 +329,8 @@ async def get_chapter_audio(book: str, chapter: int):
         media_type = "audio/mpeg"
         filename = f"{book}_{chapter}.mp3"
     else:
-        media_type = "video/mp4"
-        filename = f"{book}_{chapter}.mp4"
+        media_type = "audio/x-m4a"  # M4A MIME type
+        filename = f"{book}_{chapter}.m4a"
 
     return FileResponse(
         file_path,
