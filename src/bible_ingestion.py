@@ -51,6 +51,22 @@ class BibleIngestion:
 
         books = self.repo.get_books()
         return [book.id for book in books]
+    
+    def get_book_by_id(self, book_id: str) -> Dict:
+        """Get book by ID."""
+        if not self.repo:
+            raise RuntimeError(
+                "BibleIngestion must be used as context manager")
+
+        books = self.repo.get_books()
+        for book in books:
+            if book.id == book_id:
+                return {
+                    "id": book.id,
+                    "title": book.title,
+                    "abbrev": book.abbrev
+                }
+        return None
 
     def search_verses(self, query: str) -> List[Dict]:
         """Search for verses containing the query text."""

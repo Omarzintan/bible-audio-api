@@ -24,14 +24,14 @@ def test_forced_alignment_only():
 
     # Check for existing audio file
     # Use M4A file for better seeking support and universal compatibility
-    audio_file = "./audio/john_1.m4a"
+    audio_file = "./audio/john_2.m4a"
     if not os.path.exists(audio_file):
         print(f"❌ Audio file not found: {audio_file}")
         print("Please run 'python pilot_alignment.py' first to generate audio")
         return
 
     # Load Bible text
-    print("📖 Loading John Chapter 1...")
+    print("📖 Loading John Chapter 2...")
     try:
         with BibleIngestion(xml_file) as ingestion:
             # Get John book ID
@@ -49,7 +49,7 @@ def test_forced_alignment_only():
                 return
 
             print(f"🎯 Using John book ID: {john_id}")
-            metadata = ingestion.get_chapter_metadata(john_id, 1)
+            metadata = ingestion.get_chapter_metadata(john_id, 2)
             verses = metadata["verses"]
 
             print(
@@ -92,7 +92,7 @@ def test_forced_alignment_only():
             # Create verse timestamps from forced alignment
             print("\n📌 Creating verse timestamps from forced alignment...")
             timestamps_data = synthesis.create_aligned_timestamps_from_forced_alignment(
-                john_id, 1, verses, audio_file, alignment_data)
+                john_id, 2, verses, audio_file, alignment_data)
 
             # Extract verse timestamps for display
             verse_timestamps = timestamps_data["verse_timestamps"]

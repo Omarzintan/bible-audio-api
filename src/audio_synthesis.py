@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from elevenlabs import ElevenLabs
 from pydub import AudioSegment
 from src.database import save_word_timestamps
+import urllib3
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,10 +29,13 @@ class AudioSynthesis:
         Synthesize a chapter using standard ElevenLabs API (no alignment).
         We'll use forced alignment separately for timestamps.
         """
+        print(f"🎤 Starting synthesis for {book_id} chapter {chapter_num}")
         full_text = " ".join(verses)
+        print(f"📝 Text length: {len(full_text)} characters")
 
         # Generate audio using standard ElevenLabs API
-        audio = self.client.text_to_speech.convert(
+        print("🔊 Calling ElevenLabs TTS API...")
+        audio_stream = self.client.text_to_speech.convert(
             text=full_text,
             voice_id=self.voice_id,
             model_id="eleven_multilingual_v2",
@@ -40,19 +44,25 @@ class AudioSynthesis:
 
         # Save audio file (ElevenLabs returns Iterator[bytes])
         audio_path = f"./audio/{book_id}_{chapter_num}.mp3"
+        print(f"💾 Saving audio to: {audio_path}")
         with open(audio_path, "wb") as f:
-            for chunk in audio:
+            chunk_count = 0
+            for chunk in audio_stream:
                 f.write(chunk)
+                chunk_count += 1
+        print(f"✅ Audio saved: {chunk_count} chunks written")
 
         print(f"✅ Audio saved to: {audio_path}")
 
         # Convert MP3 to M4A for better seeking support and universal compatibility
         m4a_path = f"./audio/{book_id}_{chapter_num}.m4a"
         try:
+            print("🔄 Converting to M4A...")
             from pydub import AudioSegment
-            audio = AudioSegment.from_mp3(audio_path)
+            audio_segment = AudioSegment.from_mp3(
+                audio_path)  # Fixed variable name
             # M4A = MP4 container with AAC audio
-            audio.export(m4a_path, format="mp4", codec="aac")
+            audio_segment.export(m4a_path, format="mp4", codec="aac")
             print(f"✅ Audio converted to M4A: {m4a_path}")
         except Exception as e:
             print(f"⚠️ Could not convert to M4A, using MP3: {e}")
@@ -60,10 +70,20 @@ class AudioSynthesis:
 
         # For now, return dummy timestamps - we'll replace with forced alignment later
         verse_timestamps = self._create_dummy_timestamps(
-            book_id, chapter_num, verses, audio_path)
+            book_id, chapter_num, verses, m4a_path)
 
         # Save timestamps to database
-        self.save_timestamps_to_db(verse_timestamps)
+        print("💾 Saving timestamps to database...")
+
+        # Prepare timestamps data in the correct format for merge operation
+        timestamps_data = {
+            "verse_timestamps": verse_timestamps,
+            "word_timestamps": [],  # No word timestamps in dummy mode
+            "total_verses": len(verse_timestamps),
+            "total_words": 0
+        }
+
+        self.save_timestamps_to_database(timestamps_data)
 
         return {
             "book_id": book_id,
@@ -191,7 +211,6 @@ class AudioSynthesis:
             print("📤 Sending forced alignment request using direct API...")
 
             # Make the request with SSL verification disabled
-            import urllib3
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
             response = requests.post(
@@ -217,16 +236,13 @@ class AudioSynthesis:
             print(f"❌ Error during direct forced alignment: {e}")
             return {}
 
-    def create_aligned_timestamps_from_forced_alignment(self, book_id: str, chapter_num: int, verses: List[str], audio_path: str, alignment_data: Dict) -> List[Dict]:
-        """
-        Create verse timestamps from forced alignment data.
-        Maps verse boundaries to word-level timestamps using word-to-text matching.
-        """
-        print("🚨🚨🚨 METHOD STARTED: create_aligned_timestamps_from_forced_alignment 🚨🚨🚨")
+    def create_aligned_timestamps_from_forced_alignment(
+            self, book_id: str, chapter_num: int, verses: List[str], audio_file: str, alignment_data: dict):
+        """Create verse and word timestamps from forced alignment data"""
 
         if not alignment_data or "words" not in alignment_data:
             print("⚠️ No alignment data available, using dummy timestamps")
-            return self._create_dummy_timestamps(book_id, chapter_num, verses, audio_path)
+            return self._create_dummy_timestamps(book_id, chapter_num, verses, audio_file)
 
         words = alignment_data["words"]
         print(
@@ -357,7 +373,7 @@ class AudioSynthesis:
             # Create verse timestamp
             verse_timestamps.append({
                 "verse_ref": verse_ref,
-                "file_path": audio_path,
+                "file_path": audio_file,  # Fixed: use audio_file parameter
                 "start_ms": verse_start_ms,
                 "end_ms": verse_end_ms,
                 "word_count": len(verse_words),
@@ -368,7 +384,6 @@ class AudioSynthesis:
             for word_data in verse_words:
                 word_timestamps.append({
                     "verse_ref": verse_ref,
-                    # Changed from word_data["text"]
                     "word": word_data["word"],
                     "start_ms": word_data["start_ms"],
                     "end_ms": word_data["end_ms"],
@@ -403,18 +418,31 @@ class AudioSynthesis:
         session = get_session(engine)
 
         try:
-            # Save verse timestamps
+            # Save verse timestamps with proper merge handling
             for verse_data in timestamps_data["verse_timestamps"]:
-                verse_timestamp = VerseTimestamp(
-                    verse_ref=verse_data["verse_ref"],
-                    file_path=verse_data["file_path"],
-                    start_ms=verse_data["start_ms"],
-                    end_ms=verse_data["end_ms"],
-                    qa_status="passed"  # Mark as passed since it's from forced alignment
-                )
+                verse_ref = verse_data["verse_ref"]
 
-                # Use merge to handle existing records (upsert)
-                session.merge(verse_timestamp)
+                # Check if record already exists by verse_ref
+                existing = session.query(VerseTimestamp).filter_by(
+                    verse_ref=verse_ref).first()
+
+                if existing:
+                    # Update existing record
+                    existing.file_path = verse_data["file_path"]
+                    existing.start_ms = verse_data["start_ms"]
+                    existing.end_ms = verse_data["end_ms"]
+                    existing.qa_status = verse_data.get("qa_status", "passed")
+                    verse_timestamp = existing
+                else:
+                    # Create new record
+                    verse_timestamp = VerseTimestamp(
+                        verse_ref=verse_data["verse_ref"],
+                        file_path=verse_data["file_path"],
+                        start_ms=verse_data["start_ms"],
+                        end_ms=verse_data["end_ms"],
+                        qa_status=verse_data.get("qa_status", "passed")
+                    )
+                    session.add(verse_timestamp)
 
                 # Save word timestamps for this verse
                 if "words" in verse_data:

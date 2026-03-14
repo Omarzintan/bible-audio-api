@@ -1,0 +1,12 @@
+# Testing dependencies for the tricycle pipeline
+pytest>=7.0.0
+pytest-asyncio>=0.21.0
+pytest-mock>=3.10.0
+pytest-cov>=4.0.0
+pytest-xdist>=3.0.0  # For parallel test execution
+
+# Development dependencies
+black>=23.0.0          # Code formatting
+flake8>=6.0.0          # Linting
+mypy>=1.0.0            # Type checking
+pre-commit>=3.0.0      # Git hooks
