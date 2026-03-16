@@ -1,3 +1,11 @@
+# Production dependencies (needed for testing)
+sqlalchemy>=2.0.0
+elevenlabs>=0.2.0
+pydub>=0.25.0
+requests>=2.28.0
+python-bible>=1.0.0
+python-dotenv>=1.0.0
+
 # Testing dependencies for the tricycle pipeline
 pytest>=7.0.0
 pytest-asyncio>=0.21.0
