@@ -38,14 +38,15 @@ class TricycleProcessor:
             session = get_session(engine)
 
             try:
-                # Check for existing verse timestamps
+                # Check for existing verse timestamps for the correct book
+                book_id = self.config['book']
                 existing_timestamps = session.query(VerseTimestamp.verse_ref).filter(
-                    VerseTimestamp.verse_ref.like(f"john.%")
+                    VerseTimestamp.verse_ref.like(f"{book_id}.%")
                 ).distinct().all()
 
                 existing_chapters = set()
                 for (verse_ref,) in existing_timestamps:
-                    # Extract chapter number from verse_ref (e.g., "john.2.1" -> 2)
+                    # Extract chapter number from verse_ref (e.g., "matt.2.1" -> 2)
                     parts = verse_ref.split('.')
                     if len(parts) >= 2:
                         try:
@@ -73,13 +74,15 @@ class TricycleProcessor:
         # Load Bible text from database
         try:
             with BibleIngestion(version=self.config.get('bible_version', settings.bible_version)):
-                # Get John book ID
-                john_id = "john"
-                if not john_id:
-                    print("❌ Could not find John book in Bible database")
+                # Get book ID from config
+                book_id = self.config['book']
+                if not book_id:
+                    print(
+                        f"❌ Could not find {self.config['book'].title()} book in Bible database")
                     return
 
-                print(f"🎯 Using John book ID: {john_id}")
+                print(
+                    f"🎯 Using {self.config['book'].title()} book ID: {book_id}")
 
         except Exception as e:
             print(f"❌ Error loading Bible text from database: {e}")
@@ -108,9 +111,9 @@ class TricycleProcessor:
 
         # 🚀 Choose processing method
         if self.config["parallel_processing"]:
-            await self._process_chapters_parallel(john_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
+            await self._process_chapters_parallel(book_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
         else:
-            await self._process_chapters_sequential(john_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
+            await self._process_chapters_sequential(book_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
 
         # Print final summary
         self.progress.print_final_summary()
