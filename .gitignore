@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
+*.pyc
 .Python
 build/
 develop-eggs/
@@ -39,14 +40,15 @@ Thumbs.db
 *.db
 *.sqlite
 *.sqlite3
+data/**/*.db
 
 # Audio files (keep examples)
-audio/*.mp3
-!audio/*.mp3
+*.mp3
+*.m4a
 
 # Environment variables
 .env
 
 # Logs
 *.log
-bible_audio.db
+*.json
