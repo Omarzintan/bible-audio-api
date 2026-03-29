@@ -214,7 +214,7 @@ fetch('/api/verses/john/1/1-3/info?include_words=true')
 Key environment variables:
 - `ELEVENLABS_API_KEY`: Your ElevenLabs API key
 - `ELEVENLABS_VOICE_ID`: Voice ID for synthesis (default: "premade-voice-id")
-- `DATABASE_URL`: SQLite database path (default: "sqlite:///./data/bible_audio.db")
+- `BIBLE_VERSION`: Bible translation version (default: "kjv")
 - `MAX_CONCURRENT_REQUESTS`: Rate limiting (default: 5)
 
 ## 🎊 Current Status

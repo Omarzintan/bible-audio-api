@@ -34,7 +34,7 @@ class TricycleProcessor:
             print("🔍 Checking for existing chapters...")
             from src.database import init_database, get_session, VerseTimestamp
 
-            engine = init_database(settings.database_url)
+            engine = init_database()  # Will use structured path by default
             session = get_session(engine)
 
             try:
@@ -70,24 +70,21 @@ class TricycleProcessor:
         print(f"🔄 Parallel Processing: {self.config['parallel_processing']}")
         print(f"⚡ Max Concurrency: {self.config['max_concurrent']}")
 
-        # Load Bible text
-        xml_file = "data/bible.xml"
-        if not os.path.exists(xml_file):
-            print(f"❌ Bible XML file not found: {xml_file}")
-            return
-
+        # Load Bible text from database
         try:
-            with BibleIngestion(xml_file) as ingestion:
+            with BibleIngestion(version=self.config.get('bible_version', settings.bible_version)):
                 # Get John book ID
                 john_id = "john"
                 if not john_id:
-                    print("❌ Could not find John book in Bible XML")
+                    print("❌ Could not find John book in Bible database")
                     return
 
                 print(f"🎯 Using John book ID: {john_id}")
 
         except Exception as e:
-            print(f"❌ Error loading Bible text: {e}")
+            print(f"❌ Error loading Bible text from database: {e}")
+            print(
+                f"💡 Try placing Bible database at: {settings.get_bible_db_path()}")
             return
 
         # Check existing chapters if skip_existing is enabled
@@ -111,9 +108,9 @@ class TricycleProcessor:
 
         # 🚀 Choose processing method
         if self.config["parallel_processing"]:
-            await self._process_chapters_parallel(john_id, chapters_to_process, xml_file)
+            await self._process_chapters_parallel(john_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
         else:
-            await self._process_chapters_sequential(john_id, chapters_to_process, xml_file)
+            await self._process_chapters_sequential(john_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
 
         # Print final summary
         self.progress.print_final_summary()
@@ -122,15 +119,15 @@ class TricycleProcessor:
         print("🔥 Test the API with: python src/api.py")
         print("📁 Audio files are already in M4A format in ./audio/")
 
-    async def _process_chapters_sequential(self, book_id: str, chapters: List[int], xml_file: str):
+    async def _process_chapters_sequential(self, book_id: str, chapters: List[int], version: str):
         """Process chapters sequentially (one at a time)"""
         from src.bible_ingestion import BibleIngestion
 
-        with BibleIngestion(xml_file) as ingestion:
+        with BibleIngestion(version=version) as ingestion:
             for chapter in chapters:
                 await self.process_chapter(book_id, chapter, ingestion)
 
-    async def _process_chapters_parallel(self, book_id: str, chapters: List[int], xml_file: str):
+    async def _process_chapters_parallel(self, book_id: str, chapters: List[int], version: str):
         """Process chapters in parallel with concurrency control"""
         from src.bible_ingestion import BibleIngestion
 
@@ -140,7 +137,7 @@ class TricycleProcessor:
         async def process_with_semaphore(chapter: int):
             async with semaphore:
                 # We need to create a new ingestion instance for each parallel task
-                with BibleIngestion(xml_file) as ingestion:
+                with BibleIngestion(version=version) as ingestion:
                     return await self.process_chapter(book_id, chapter, ingestion)
 
         # Create tasks for all chapters
@@ -197,9 +194,11 @@ class TricycleProcessor:
                 self.progress.update_chapter_progress(
                     chapter, "synthesizing", "Checking audio file...")
 
-                # Check if audio already exists
-                audio_path = f"./audio/{book_id}_{chapter}.m4a"
-                mp3_path = f"./audio/{book_id}_{chapter}.mp3"
+                # Check for existing audio files
+                audio_path = self.synthesis.get_full_audio_path(
+                    book_id, chapter, "m4a")
+                mp3_path = self.synthesis.get_full_audio_path(
+                    book_id, chapter, "mp3")
 
                 audio_exists = os.path.exists(
                     audio_path) or os.path.exists(mp3_path)
@@ -246,7 +245,7 @@ class TricycleProcessor:
                     full_text = " ".join(verses)
 
                     # Get real alignment data using the audio file
-                    alignment_data = self.synthesis.get_forced_alignment(
+                    alignment_data = await self.synthesis.get_forced_alignment(
                         result['audio_path'], full_text)
 
                     if alignment_data and "words" in alignment_data:

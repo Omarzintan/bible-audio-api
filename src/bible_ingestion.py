@@ -1,17 +1,50 @@
 from bible_parser import BibleRepository
 from typing import List, Dict, Tuple
+from src.config import settings
 import os
 
 
 class BibleIngestion:
-    def __init__(self, xml_file_path: str, db_path: str = None):
-        self.xml_path = xml_file_path
-        self.db_path = db_path or "bible.db"
+    def __init__(self, db_path: str = None, xml_file_path: str = None, version: str = None):
+        """
+        Initialize Bible ingestion with either database path or XML file.
+
+        Args:
+            db_path: Path to existing Bible database (e.g., "data/kjv/bible.db")
+            xml_file_path: Path to XML file for parsing (legacy support)
+            version: Bible version (used for default path resolution)
+        """
+        if db_path:
+            # Direct database connection (preferred for multi-version setup)
+            self.db_path = db_path
+            self.xml_path = None
+        elif xml_file_path:
+            # Legacy XML parsing support
+            self.xml_path = xml_file_path
+            self.db_path = None
+        elif version:
+            # Use version-based database path
+            self.db_path = settings.get_bible_db_path(version)
+            self.xml_path = None
+        else:
+            # Default to current version's database
+            self.db_path = settings.get_bible_db_path()
+            self.xml_path = None
+
         self.repo = None
 
     def __enter__(self):
-        self.repo = BibleRepository(xml_path=self.xml_path)
-        self.repo.initialize(self.db_path)
+        if self.db_path:
+            # Direct database connection
+            self.repo = BibleRepository()
+            self.repo.initialize(self.db_path)
+        elif self.xml_path:
+            # Legacy XML parsing
+            self.repo = BibleRepository(xml_path=self.xml_path)
+            self.repo.initialize(self.db_path or "bible.db")
+        else:
+            raise ValueError(
+                "Either db_path or xml_file_path must be provided")
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -51,7 +84,7 @@ class BibleIngestion:
 
         books = self.repo.get_books()
         return [book.id for book in books]
-    
+
     def get_book_by_id(self, book_id: str) -> Dict:
         """Get book by ID."""
         if not self.repo:

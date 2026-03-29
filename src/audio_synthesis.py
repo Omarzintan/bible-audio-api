@@ -4,15 +4,21 @@ Uses standard API calls, no alignment. Forced alignment will be added separately
 """
 
 from src.database import init_database, get_session, VerseTimestamp
-from src.config import settings
+from src.database import save_word_timestamps
+import asyncio
+import logging
 import os
 import sys
 import requests
-from typing import List, Dict, Optional
-from sqlalchemy.orm import sessionmaker
-from elevenlabs import ElevenLabs
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor
+
 from pydub import AudioSegment
-from src.database import save_word_timestamps
+from elevenlabs.client import ElevenLabs
+from elevenlabs import save
+
+from src.config import settings
 import urllib3
 
 # Add parent directory to path for imports
@@ -20,14 +26,27 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class AudioSynthesis:
+    """🔊 Audio synthesis with ElevenLabs TTS and forced alignment"""
+
     def __init__(self):
         self.client = ElevenLabs(api_key=settings.elevenlabs_api_key)
         self.voice_id = settings.elevenlabs_voice_id
 
-    async def synthesize_chapter_with_alignment(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
+    def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None) -> str:
+        """Generate structured audio file path"""
+        return settings.get_audio_path(book_id, chapter_num, format, version)
+
+    def get_full_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None) -> str:
+        """Generate full audio file path including storage directory"""
+        relative_path = self.get_audio_path(
+            book_id, chapter_num, format, version)
+        return f"{settings.audio_storage_path}/{relative_path}"
+
+    def synthesize_chapter_with_alignment(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
         """
         Synthesize a chapter using standard ElevenLabs API (no alignment).
         We'll use forced alignment separately for timestamps.
+        This is a blocking method that runs in thread pool.
         """
         print(f"🎤 Starting synthesis for {book_id} chapter {chapter_num}")
         full_text = " ".join(verses)
@@ -43,7 +62,11 @@ class AudioSynthesis:
         )
 
         # Save audio file (ElevenLabs returns Iterator[bytes])
-        audio_path = f"./audio/{book_id}_{chapter_num}.mp3"
+        audio_path = self.get_full_audio_path(book_id, chapter_num, "mp3")
+
+        # Create directory structure if it doesn't exist
+        os.makedirs(os.path.dirname(audio_path), exist_ok=True)
+
         print(f"💾 Saving audio to: {audio_path}")
         with open(audio_path, "wb") as f:
             chunk_count = 0
@@ -55,10 +78,12 @@ class AudioSynthesis:
         print(f"✅ Audio saved to: {audio_path}")
 
         # Convert MP3 to M4A for better seeking support and universal compatibility
-        m4a_path = f"./audio/{book_id}_{chapter_num}.m4a"
+        m4a_path = self.get_full_audio_path(book_id, chapter_num, "m4a")
+
+        # Create directory structure if it doesn't exist
+        os.makedirs(os.path.dirname(m4a_path), exist_ok=True)
         try:
             print("🔄 Converting to M4A...")
-            from pydub import AudioSegment
             audio_segment = AudioSegment.from_mp3(
                 audio_path)  # Fixed variable name
             # M4A = MP4 container with AAC audio
@@ -94,28 +119,27 @@ class AudioSynthesis:
             "alignment_data": None  # No alignment data with standard API
         }
 
-    def _create_dummy_timestamps(self, book_id: str, chapter_num: int, verses: List[str], audio_path: str) -> List[Dict]:
+    def _create_dummy_timestamps(self, book_id: str, chapter_num: int, verses: List[str], audio_file: str) -> List[Dict]:
         """
         Create dummy timestamps for verses (temporary - will be replaced with forced alignment).
         """
         timestamps = []
+        duration_per_verse = 3000  # 3 seconds per verse (dummy)
 
-        # Simple approach: divide audio evenly among verses
-        # This is just a placeholder - we'll replace with forced alignment
-        # 3 seconds per verse (rough estimate)
-        estimated_duration_per_verse = 3000
+        for i, verse in enumerate(verses):
+            verse_ref = f"{book_id}.{chapter_num}.{i+1}"
+            start_ms = i * duration_per_verse
+            end_ms = (i + 1) * duration_per_verse
 
-        for i, verse_text in enumerate(verses):
-            verse_num = i + 1
-            verse_ref = f"{book_id}.{chapter_num}.{verse_num}"
-
-            # Simple sequential timing
-            start_ms = i * estimated_duration_per_verse
-            end_ms = (i + 1) * estimated_duration_per_verse
+            # Use relative path for database storage
+            relative_path = self.get_audio_path(book_id, chapter_num, "m4a")
+            if audio_file.endswith('.mp3'):
+                relative_path = self.get_audio_path(
+                    book_id, chapter_num, "mp3")
 
             timestamps.append({
                 "verse_ref": verse_ref,
-                "file_path": audio_path,
+                "file_path": relative_path,
                 "start_ms": start_ms,
                 "end_ms": end_ms
             })
@@ -124,11 +148,42 @@ class AudioSynthesis:
 
     async def synthesize_chapter(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
         """
-        Main synthesis method - uses standard ElevenLabs API.
+        Main synthesis method - uses ThreadPoolExecutor for true parallelism.
         """
-        return await self.synthesize_chapter_with_alignment(book_id, chapter_num, verses)
+        loop = asyncio.get_event_loop()
 
-    def get_forced_alignment(self, audio_path: str, text: str) -> Dict:
+        # Run blocking synthesis in thread pool
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = await loop.run_in_executor(
+                executor,
+                self._blocking_synthesize_chapter,
+                book_id, chapter_num, verses
+            )
+        return result
+
+    def _blocking_synthesize_chapter(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
+        """
+        Blocking synthesis method that runs in thread pool.
+        """
+        return self.synthesize_chapter_with_alignment(book_id, chapter_num, verses)
+
+    async def get_forced_alignment(self, audio_path: str, text: str) -> Dict:
+        """
+        Get forced alignment from ElevenLabs API using ThreadPoolExecutor for true parallelism.
+        Returns word-level timestamps for the given audio and text.
+        """
+        loop = asyncio.get_event_loop()
+
+        # Run blocking alignment in thread pool
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = await loop.run_in_executor(
+                executor,
+                self._blocking_get_forced_alignment,
+                audio_path, text
+            )
+        return result
+
+    def _blocking_get_forced_alignment(self, audio_path: str, text: str) -> Dict:
         """
         Get forced alignment from ElevenLabs API using the Python client.
         Returns word-level timestamps for the given audio and text.
@@ -138,11 +193,13 @@ class AudioSynthesis:
         try:
             print("📤 Sending forced alignment request using ElevenLabs client...")
 
-            # Use the ElevenLabs client's forced_alignment create method
-            result = self.client.forced_alignment.create(
-                file=audio_path,  # Pass the file path
-                text=text
-            )
+            # Open the file as a file object (not just the path)
+            with open(audio_path, "rb") as audio_file:
+                # Use the ElevenLabs client's forced_alignment create method
+                result = self.client.forced_alignment.create(
+                    file=audio_file,  # Pass the file object, not path
+                    text=text
+                )
 
             print("✅ Forced alignment successful!")
             print(f"📊 Result type: {type(result)}")
@@ -165,17 +222,20 @@ class AudioSynthesis:
 
                 return {"words": word_list}
             else:
-                print("⚠️ No word alignments found in response")
-                print(f"📊 Response: {result}")
+                print("⚠️ No words found in alignment result")
                 return {}
 
         except Exception as e:
             print(f"❌ Error during forced alignment: {e}")
-            # Fallback to direct requests if client fails
-            print("🔄 Falling back to direct requests...")
-            return self._get_forced_alignment_direct(audio_path, text)
 
-    def _get_forced_alignment_direct(self, audio_path: str, text: str) -> Dict:
+            # Fall back to direct API method
+            print("🔄 Falling back to direct requests...")
+            return self._direct_forced_alignment(audio_path, text)
+
+        finally:
+            print(f"🔚 Forced alignment completed for {audio_path}")
+
+    def _direct_forced_alignment(self, audio_path: str, text: str) -> Dict:
         """
         Fallback method using direct requests.
         """
@@ -373,7 +433,8 @@ class AudioSynthesis:
             # Create verse timestamp
             verse_timestamps.append({
                 "verse_ref": verse_ref,
-                "file_path": audio_file,  # Fixed: use audio_file parameter
+                # Store relative path
+                "file_path": self.get_audio_path(book_id, chapter_num, "m4a"),
                 "start_ms": verse_start_ms,
                 "end_ms": verse_end_ms,
                 "word_count": len(verse_words),
@@ -409,12 +470,12 @@ class AudioSynthesis:
             "total_words": len(word_timestamps)
         }
 
-    def save_timestamps_to_database(self, timestamps_data: dict, database_url: str = "sqlite:///data/bible_audio.db"):
+    def save_timestamps_to_database(self, timestamps_data: dict):
         """Save both verse and word timestamps to database using SQLAlchemy"""
         from src.database import init_database, get_session, save_word_timestamps, VerseTimestamp
 
-        # Initialize database
-        engine = init_database(database_url)
+        # Initialize database - use structured path
+        engine = init_database()
         session = get_session(engine)
 
         try:

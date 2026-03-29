@@ -1,8 +1,11 @@
 from sqlalchemy import create_engine, Column, String, Integer, Float, Enum, ForeignKey, UniqueConstraint, Index
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
+from src.config import settings
+from src.config import settings
 import enum
 import uuid
+import os
 
 Base = declarative_base()
 
@@ -62,8 +65,14 @@ class WordTimestamp(Base):
 # ====== DATABASE SETUP ======
 
 
-def init_database(database_url: str):
-    """Initialize database and create all tables"""
+def init_database(version: str = None):
+    """Initialize database and create all tables using structured path"""
+    database_url = settings.get_database_path(version)
+
+    # Create directory structure if it doesn't exist
+    db_path = database_url.replace("sqlite:///", "")
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+
     engine = create_engine(database_url)
     Base.metadata.create_all(engine)
     return engine

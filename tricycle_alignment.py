@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-🚲 Tricycle Alignment - Batch Bible Audio Processing
-Processes Bible chapters with ElevenLabs TTS and forced alignment
+🚲 Tricycle Alignment - Core Bible Audio Processing
+Core processing logic that can be imported and called from other scripts
 """
 
 import asyncio
@@ -14,22 +14,18 @@ from src.config import settings
 # 📝 Step 5: Add logging configuration
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('tricycle.log'),
-        logging.StreamHandler()
-    ]
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
-
 
 # 📋 Step 1: Batch Processing Configuration
 DEFAULT_CONFIG = {
     "book": "john",
-    "chapters": [3],
+    "chapters": [6],
     "parallel_processing": True,
     "max_concurrent": 2,
     "skip_existing": False,
+    "bible_version": "kjv",
     "regenerate_existing_audio": False,
     "max_retries": 3,
     "retry_delay": 1.0,
@@ -37,31 +33,58 @@ DEFAULT_CONFIG = {
     "retry_jitter": True,
     "quality_threshold": 0.8,
     "quality_check": True,
-    # Fail chapters below threshold (vs just warn)
     "fail_on_low_quality": False,
-    # Metrics to track
-    "quality_metrics": ["confidence_avg", "word_count", "alignment_coverage"],
+    "track_alignment_quality": True,
+    "track_processing_time": True,
+    "track_audio_quality": True,
+    "save_alignment_data": True,
+    "save_quality_metrics": True,
+    "generate_progress_report": True,
+    # Voice settings - only keep what's actually used
+    "elevenlabs_voice_id": settings.elevenlabs_voice_id,
+    # Audio settings - only keep what's actually used
+    "audio_format": "m4a",
 }
 
 
-async def run_tricycle():
-    """Main entry point for tricycle batch processing"""
-    
-    if not settings.elevenlabs_api_key:
-        print("❌ ELEVENLABS_API_KEY not set in .env file")
-        print("Please copy .env.example to .env and add your API key")
-        return
-
-    # 📝 Log startup information
+async def run_tricycle_with_config(config: Dict):
+    """Run tricycle processing with custom configuration"""
     logger.info("=== TRICYCLE ALIGNMENT STARTING ===")
-    logger.info(f"Configuration: {DEFAULT_CONFIG}")
+    logger.info(f"Configuration: {config}")
     logger.info(
         f"ElevenLabs API Key: {'***' + settings.elevenlabs_api_key[-4:] if settings.elevenlabs_api_key else 'None'}")
 
     # Create and run processor
-    processor = TricycleProcessor(DEFAULT_CONFIG)
+    processor = TricycleProcessor(config)
     await processor.run_batch_processing()
 
 
+def run_with_config(config_overrides: Dict = None, run_id: str = None):
+    """Run tricycle with custom config overrides and optional tracking"""
+    import uuid
+
+    # Generate run ID if provided
+    if run_id:
+        config_overrides = config_overrides or {}
+        config_overrides['run_id'] = run_id
+
+    # Merge config
+    config = DEFAULT_CONFIG.copy()
+    if config_overrides:
+        config.update(config_overrides)
+
+    print(f"🚀 Starting Tricycle Processing")
+    print(f"📚 Book: {config['book']}")
+    print(f"📖 Chapters: {config['chapters']}")
+    print(f"📖 Version: {config.get('bible_version', 'kjv')}")
+
+    try:
+        asyncio.run(run_tricycle_with_config(config))
+    except Exception as e:
+        print(f"❌ Processing failed: {e}")
+        raise
+
+
 if __name__ == "__main__":
-    asyncio.run(run_tricycle())
+    # Direct execution - run with default config
+    run_with_config()

@@ -1,11 +1,20 @@
+from src.audio_synthesis import AudioSynthesis
+from src.config import settings
 from flask import Flask, jsonify, send_file, Response, request
 from pydub import AudioSegment
 import sqlite3
 import io
 import os
 import json
+import sys
+
+# Add parent directory to path for imports
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 app = Flask(__name__)
+
+# Initialize audio synthesis for path generation
+audio_synthesis = AudioSynthesis()
 
 # CORS headers
 
@@ -20,8 +29,10 @@ def after_request(response):
     return response
 
 
-def get_db_connection():
-    conn = sqlite3.connect('john1.db')
+def get_db_connection(version="kjv"):
+    """Get database connection for specific version"""
+    db_path = f"data/{version}/{settings.get_voice_alias()}/audio_timestamps.db"
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -30,7 +41,7 @@ def get_db_connection():
 def root():
     return jsonify({
         "message": "Bible Audio API - PythonAnywhere",
-        "scope": "john-1",
+        "scope": "john-1-5",
         "status": "testing",
         "version": "0.1.0",
         "features": ["verse_audio", "word_timestamps", "search"]
@@ -40,37 +51,69 @@ def root():
 @app.route('/api/health')
 def health_check():
     try:
+        # Test database connection
         conn = get_db_connection()
         cursor = conn.cursor()
 
-        # Check verse timestamps
+        # Check if verse_timestamps table exists and has data
         cursor.execute("SELECT COUNT(*) FROM verse_timestamps")
         verse_count = cursor.fetchone()[0]
 
-        # Check word timestamps
+        # Check if word_timestamps table exists and has data
         cursor.execute("SELECT COUNT(*) FROM word_timestamps")
         word_count = cursor.fetchone()[0]
 
         conn.close()
+
         return jsonify({
             "status": "healthy",
             "database": "connected",
-            "verses_count": verse_count,
-            "words_count": word_count,
-            "scope": "john-1"
+            "verse_count": verse_count,
+            "word_count": word_count,
+            "database_path": f"data/{settings.get_voice_alias()}/audio_timestamps.db"
         })
     except Exception as e:
         return jsonify({
             "status": "unhealthy",
             "database": "disconnected",
             "error": str(e),
-            "scope": "john-1"
-        })
+            "database_path": f"data/{settings.get_voice_alias()}/audio_timestamps.db"
+        }), 500
 
 
-@app.route('/api/verses/john/1/<verse_range>/audio')
-def get_verse_audio(verse_range):
-    # Parse verse range
+@app.route('/api/diagnose')
+def diagnose():
+    """Diagnostic endpoint to check database files and paths"""
+    import os
+
+    diagnostics = {
+        "current_working_directory": os.getcwd(),
+        "files_in_directory": os.listdir('.'),
+        "voice_alias": settings.get_voice_alias(),
+        "expected_db_path": f"data/kjv/{settings.get_voice_alias()}/audio_timestamps.db",
+        "fallback_db_exists": os.path.exists("john1.db"),
+        "structured_db_exists": os.path.exists(f"data/kjv/{settings.get_voice_alias()}/audio_timestamps.db"),
+        "data_directory_exists": os.path.exists("data"),
+        "kjv_directory_exists": os.path.exists("data/kjv"),
+        "voice_directory_exists": os.path.exists(f"data/kjv/{settings.get_voice_alias()}")
+    }
+
+    return jsonify(diagnostics)
+
+
+@app.route('/api/verses/<version>/<book>/<chapter>/<verse_range>/audio')
+def get_verse_audio_with_version(version, book, chapter, verse_range):
+    return get_verse_audio_impl(version, book, chapter, verse_range)
+
+
+@app.route('/api/verses/<book>/<chapter>/<verse_range>/audio')
+def get_verse_audio(book, chapter, verse_range):
+    return get_verse_audio_impl("kjv", book, chapter, verse_range)
+
+
+def get_verse_audio_impl(version, book, chapter, verse_range):
+    """Implementation for verse audio endpoints"""
+    # Parse verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
     try:
         if '-' in verse_range:
             start_verse, end_verse = map(int, verse_range.split('-'))
@@ -80,27 +123,31 @@ def get_verse_audio(verse_range):
         return jsonify({"error": f"Invalid verse range: {verse_range}"}), 400
 
     if start_verse < 1 or end_verse > 51 or start_verse > end_verse:
-        return jsonify({"error": f"Invalid range for John 1: {verse_range}"}), 400
+        return jsonify({"error": f"Invalid range for {book} {chapter}: {verse_range}"}), 400
 
-    conn = get_db_connection()
+    # Get database connection for version
+    conn = get_db_connection(version)
     try:
         cursor = conn.cursor()
 
         cursor.execute(
-            "SELECT start_ms, end_ms FROM verse_timestamps WHERE verse_ref = ?", (f"john.1.{start_verse}",))
+            "SELECT start_ms, end_ms FROM verse_timestamps WHERE verse_ref = ?", (f"{book.lower()}.{chapter}.{start_verse}",))
         first_verse = cursor.fetchone()
 
         cursor.execute(
-            "SELECT start_ms, end_ms FROM verse_timestamps WHERE verse_ref = ?", (f"john.1.{end_verse}",))
+            "SELECT start_ms, end_ms FROM verse_timestamps WHERE verse_ref = ?", (f"{book.lower()}.{chapter}.{end_verse}",))
         last_verse = cursor.fetchone()
 
         if not first_verse or not last_verse:
-            return jsonify({"error": f"Verse {verse_range} not found"}), 404
+            return jsonify({"error": f"Verse {verse_range} not found for version {version}"}), 404
 
-        audio_file = "john_1.m4a"
+        # Use structured audio path with version
+        audio_file = audio_synthesis.get_full_audio_path(
+            book.lower(), int(chapter), "m4a", version)
         if not os.path.exists(audio_file):
             # Fallback to MP3 if M4A doesn't exist
-            audio_file = "john_1.mp3"
+            audio_file = audio_synthesis.get_full_audio_path(
+                book.lower(), int(chapter), "mp3", version)
             if not os.path.exists(audio_file):
                 return jsonify({"error": "Audio file not found"}), 404
 
@@ -115,8 +162,7 @@ def get_verse_audio(verse_range):
 
         buffer = io.BytesIO()
 
-        # ✅ FIX: Always export as AAC for consistency
-        # pydub converts everything to WAV internally, so we need to encode to AAC
+        # Export as AAC for consistency
         range_audio.export(buffer, format="mp4", codec="aac")
 
         buffer.seek(0)
@@ -317,17 +363,39 @@ def search_words(search_term):
         conn.close()
 
 
-@app.route('/api/chapters/john/1/audio')
-def get_chapter_audio():
-    audio_file = "john_1.m4a"
+@app.route('/api/chapters/<version>/<book>/<chapter>/audio')
+def get_chapter_audio_with_version(version, book, chapter):
+    return get_chapter_audio_impl(version, book, chapter)
+
+
+@app.route('/api/chapters/<book>/<chapter>/audio')
+def get_chapter_audio(book, chapter):
+    return get_chapter_audio_impl("kjv", book, chapter)
+
+
+def get_chapter_audio_impl(version, book, chapter):
+    """Implementation for chapter audio endpoints"""
+    # Use structured audio path with version
+    audio_file = audio_synthesis.get_full_audio_path(
+        book.lower(), int(chapter), "m4a", version)
 
     if not os.path.exists(audio_file):
-        return jsonify({"error": "Chapter audio not found"}), 404
+        # Fallback to MP3 if M4A doesn't exist
+        audio_file = audio_synthesis.get_full_audio_path(
+            book.lower(), int(chapter), "mp3", version)
+        if not os.path.exists(audio_file):
+            return jsonify({"error": f"Chapter audio not found for version {version}"}), 404
+        media_type = "audio/mpeg"
+        filename = f"{book}_{chapter}.mp3"
+    else:
+        media_type = "audio/x-m4a"
+        filename = f"{book}_{chapter}.m4a"
 
     return send_file(
         audio_file,
-        mimetype="audio/x-m4a",
-        download_name="john_1.m4a"
+        mimetype=media_type,
+        as_attachment=False,
+        download_name=filename
     )
 
 

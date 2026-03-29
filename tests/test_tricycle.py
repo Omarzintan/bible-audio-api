@@ -29,7 +29,9 @@ class TestTricycleConfiguration:
             "skip_existing", "regenerate_existing_audio", "max_retries",
             "retry_delay", "retry_backoff_factor", "retry_jitter",
             "quality_threshold", "quality_check", "fail_on_low_quality",
-            "quality_metrics"
+            "track_alignment_quality", "track_processing_time", "track_audio_quality",
+            "save_alignment_data", "save_quality_metrics", "generate_progress_report",
+            "elevenlabs_voice_id", "audio_format"
         ]
 
         for field in required_fields:
@@ -187,7 +189,7 @@ class TestAudioSynthesis:
             assert abs(
                 confidence - expected_confidence) < 0.0001, f"Loss {loss} should give confidence {expected_confidence}, got {confidence}"
 
-    @patch('src.audio_synthesis.AudioSynthesis._get_forced_alignment_direct')
+    @patch('src.audio_synthesis.AudioSynthesis._direct_forced_alignment')
     def test_forced_alignment_fallback(self, mock_direct_alignment):
         """Test forced alignment fallback to direct requests"""
         synthesis = AudioSynthesis()
@@ -202,7 +204,7 @@ class TestAudioSynthesis:
         }
 
         # Test the method
-        result = synthesis._get_forced_alignment_direct(
+        result = synthesis._direct_forced_alignment(
             "test.mp3", "Hello world")
 
         assert result is not None
@@ -221,11 +223,16 @@ class TestAudioSynthesis:
         assert len(timestamps) == 2
         assert timestamps[0]["verse_ref"] == "john.1.1"
         assert timestamps[1]["verse_ref"] == "john.1.2"
-        assert all(ts["file_path"] == "test.mp3" for ts in timestamps)
+        # Should use relative path from get_audio_path, mp3 format since input is .mp3
+        assert all("file_path" in ts for ts in timestamps)
+        assert all(ts["file_path"].startswith("mp3/")
+                   for ts in timestamps)  # mp3 format
+        assert all("john" in ts["file_path"] for ts in timestamps)
+        assert all("john_1" in ts["file_path"] for ts in timestamps)
         assert all("start_ms" in ts for ts in timestamps)
         assert all("end_ms" in ts for ts in timestamps)
 
-    @patch('src.audio_synthesis.AudioSynthesis._get_forced_alignment_direct')
+    @patch('src.audio_synthesis.AudioSynthesis._direct_forced_alignment')
     def test_create_aligned_timestamps_from_forced_alignment(self, mock_direct_alignment):
         """Test timestamp creation from forced alignment data"""
         synthesis = AudioSynthesis()
