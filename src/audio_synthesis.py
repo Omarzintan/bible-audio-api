@@ -32,25 +32,75 @@ class AudioSynthesis:
         self.client = ElevenLabs(api_key=settings.elevenlabs_api_key)
         self.voice_id = settings.elevenlabs_voice_id
 
-    def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None) -> str:
+    def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None,
+                       segment_num: int = None, start_verse: int = None, end_verse: int = None) -> str:
         """Generate structured audio file path"""
-        return settings.get_audio_path(book_id, chapter_num, format, version)
+        if segment_num and start_verse and end_verse:
+            # Handle segment files
+            filename = f"{book_id}_{chapter_num}_part{segment_num}_v{start_verse}-{end_verse}.{format}"
+            relative_path = f"{format}/{settings.bible_version}/{settings.get_voice_alias()}/{book_id}/{filename}"
+            return relative_path
+        else:
+            # Handle regular chapter files
+            return settings.get_audio_path(book_id, chapter_num, format, version)
 
-    def get_full_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None) -> str:
+    def get_full_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", segment_num: int = None, start_verse: int = None, end_verse: int = None) -> str:
         """Generate full audio file path including storage directory"""
+        # Delegate all path building to get_audio_path
         relative_path = self.get_audio_path(
-            book_id, chapter_num, format, version)
+            book_id, chapter_num, format, None, segment_num, start_verse, end_verse)
         return f"{settings.audio_storage_path}/{relative_path}"
 
-    def synthesize_chapter_with_alignment(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
+    def synthesize_chapter_with_alignment(self, book_id: str, chapter_num: int, verses: List[str], segment_num: int = None, start_verse: int = None, end_verse: int = None) -> Dict:
         """
         Synthesize a chapter using standard ElevenLabs API (no alignment).
         We'll use forced alignment separately for timestamps.
         This is a blocking method that runs in thread pool.
         """
-        print(f"🎤 Starting synthesis for {book_id} chapter {chapter_num}")
+        if segment_num:
+            print(
+                f"🎤 Starting synthesis for {book_id} chapter {chapter_num} segment {segment_num} (verses {start_verse}-{end_verse})")
+        else:
+            print(f"🎤 Starting synthesis for {book_id} chapter {chapter_num}")
+
+        # Check if audio already exists
+        audio_path = self.get_full_audio_path(
+            book_id, chapter_num, "mp3", segment_num, start_verse, end_verse)
+
+        if os.path.exists(audio_path):
+            m4a_path = self.get_full_audio_path(
+                book_id, chapter_num, "m4a", segment_num, start_verse, end_verse)
+            print(
+                f"✅ Audio already exists for {book_id} chapter {chapter_num}, skipping synthesis")
+
+            # Use segment_num for segments, otherwise 1 for normal chapters
+            actual_segment_num = segment_num if segment_num else 1
+            actual_start_verse = start_verse if start_verse else 1
+            actual_end_verse = end_verse if end_verse else len(verses)
+
+            return {
+                "book_id": book_id,
+                "chapter_num": chapter_num,
+                "verse_count": len(verses),
+                "audio_path": audio_path,
+                "segments": 1,  # Single segment (this specific segment)
+                "segment_info": [{
+                    "segment_num": actual_segment_num,
+                    "start_verse": actual_start_verse,
+                    "end_verse": actual_end_verse,
+                    "audio_path": m4a_path,
+                    "verses": verses
+                }]
+            }
+
         full_text = " ".join(verses)
         print(f"📝 Text length: {len(full_text)} characters")
+
+        # Check if chapter is too long and needs splitting (only for non-segment calls)
+        if not segment_num and len(full_text) > 10000:
+            print(
+                f"🔄 Chapter too long ({len(full_text)} chars), splitting into segments...")
+            return self._synthesize_long_chapter(book_id, chapter_num, verses)
 
         # Generate audio using standard ElevenLabs API
         print("🔊 Calling ElevenLabs TTS API...")
@@ -61,12 +111,10 @@ class AudioSynthesis:
             output_format="mp3_44100_128"
         )
 
-        # Save audio file (ElevenLabs returns Iterator[bytes])
-        audio_path = self.get_full_audio_path(book_id, chapter_num, "mp3")
-
         # Create directory structure if it doesn't exist
         os.makedirs(os.path.dirname(audio_path), exist_ok=True)
 
+        # Save audio file (ElevenLabs returns Iterator[bytes])
         print(f"💾 Saving audio to: {audio_path}")
         with open(audio_path, "wb") as f:
             chunk_count = 0
@@ -78,7 +126,8 @@ class AudioSynthesis:
         print(f"✅ Audio saved to: {audio_path}")
 
         # Convert MP3 to M4A for better seeking support and universal compatibility
-        m4a_path = self.get_full_audio_path(book_id, chapter_num, "m4a")
+        m4a_path = self.get_full_audio_path(
+            book_id, chapter_num, "m4a", segment_num, start_verse, end_verse)
 
         # Create directory structure if it doesn't exist
         os.makedirs(os.path.dirname(m4a_path), exist_ok=True)
@@ -93,58 +142,20 @@ class AudioSynthesis:
             print(f"⚠️ Could not convert to M4A, using MP3: {e}")
             m4a_path = audio_path  # Fallback to MP3
 
-        # For now, return dummy timestamps - we'll replace with forced alignment later
-        verse_timestamps = self._create_dummy_timestamps(
-            book_id, chapter_num, verses, m4a_path)
-
-        # Save timestamps to database
-        print("💾 Saving timestamps to database...")
-
-        # Prepare timestamps data in the correct format for merge operation
-        timestamps_data = {
-            "verse_timestamps": verse_timestamps,
-            "word_timestamps": [],  # No word timestamps in dummy mode
-            "total_verses": len(verse_timestamps),
-            "total_words": 0
-        }
-
-        self.save_timestamps_to_database(timestamps_data)
-
         return {
             "book_id": book_id,
             "chapter_num": chapter_num,
             "verse_count": len(verses),
             "audio_path": audio_path,
-            "verse_timestamps": verse_timestamps,
-            "alignment_data": None  # No alignment data with standard API
+            "segments": 1,  # Single segment (normal chapter)
+            "segment_info": [{
+                "segment_num": 1,
+                "start_verse": 1,
+                "end_verse": len(verses),
+                "audio_path": m4a_path,
+                "verses": verses
+            }]
         }
-
-    def _create_dummy_timestamps(self, book_id: str, chapter_num: int, verses: List[str], audio_file: str) -> List[Dict]:
-        """
-        Create dummy timestamps for verses (temporary - will be replaced with forced alignment).
-        """
-        timestamps = []
-        duration_per_verse = 3000  # 3 seconds per verse (dummy)
-
-        for i, verse in enumerate(verses):
-            verse_ref = f"{book_id}.{chapter_num}.{i+1}"
-            start_ms = i * duration_per_verse
-            end_ms = (i + 1) * duration_per_verse
-
-            # Use relative path for database storage
-            relative_path = self.get_audio_path(book_id, chapter_num, "m4a")
-            if audio_file.endswith('.mp3'):
-                relative_path = self.get_audio_path(
-                    book_id, chapter_num, "mp3")
-
-            timestamps.append({
-                "verse_ref": verse_ref,
-                "file_path": relative_path,
-                "start_ms": start_ms,
-                "end_ms": end_ms
-            })
-
-        return timestamps
 
     async def synthesize_chapter(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
         """
@@ -297,8 +308,13 @@ class AudioSynthesis:
             return {}
 
     def create_aligned_timestamps_from_forced_alignment(
-            self, book_id: str, chapter_num: int, verses: List[str], audio_file: str, alignment_data: dict):
+            self, book_id: str, chapter_num: int, verses: List[str], audio_file: str, alignment_data: dict,
+            segment_num: int = None, start_verse: int = None, end_verse: int = None):
         """Create verse and word timestamps from forced alignment data"""
+
+        # Use get_audio_path() for consistent path building (handles segments automatically)
+        relative_audio_path = self.get_audio_path(
+            book_id, chapter_num, "m4a", None, segment_num, start_verse, end_verse)
 
         if not alignment_data or "words" not in alignment_data:
             print("⚠️ No alignment data available, using dummy timestamps")
@@ -377,7 +393,9 @@ class AudioSynthesis:
         current_word_index = 0
 
         for i, verse in enumerate(verses):
-            verse_ref = f"{book_id}.{chapter_num}.{i+1}"
+            # Calculate actual verse number based on segment start verse
+            actual_verse_num = start_verse + i if start_verse else i + 1
+            verse_ref = f"{book_id}.{chapter_num}.{actual_verse_num}"
             normalized_verse = normalized_verses[i]  # Use normalized version
 
             # Find this verse in the spoken text
@@ -434,7 +452,7 @@ class AudioSynthesis:
             verse_timestamps.append({
                 "verse_ref": verse_ref,
                 # Store relative path
-                "file_path": self.get_audio_path(book_id, chapter_num, "m4a"),
+                "file_path": relative_audio_path,
                 "start_ms": verse_start_ms,
                 "end_ms": verse_end_ms,
                 "word_count": len(verse_words),
@@ -472,7 +490,6 @@ class AudioSynthesis:
 
     def save_timestamps_to_database(self, timestamps_data: dict):
         """Save both verse and word timestamps to database using SQLAlchemy"""
-        from src.database import init_database, get_session, save_word_timestamps, VerseTimestamp
 
         # Initialize database - use structured path
         engine = init_database()
@@ -520,3 +537,122 @@ class AudioSynthesis:
             raise
         finally:
             session.close()
+
+    def _synthesize_long_chapter(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
+        """
+        Synthesize a long chapter by splitting it into segments.
+        Handles chapters that exceed the 10,000 character limit.
+        """
+        print(
+            f"🔄 Processing long chapter {book_id} {chapter_num} with {len(verses)} verses")
+
+        # Find split point (50% verse count)
+        split_point = len(verses) // 2
+        segment1_verses = verses[:split_point]
+        segment2_verses = verses[split_point:]
+
+        print(f"📋 Splitting at verse {split_point + 1}:")
+        print(
+            f"   Segment 1: verses 1-{split_point} ({len(segment1_verses)} verses)")
+        print(
+            f"   Segment 2: verses {split_point + 1}-{len(verses)} ({len(segment2_verses)} verses)")
+
+        # Check if segments are still too long (fallback to 3 segments)
+        segment1_text = " ".join(segment1_verses)
+        segment2_text = " ".join(segment2_verses)
+
+        if len(segment1_text) > 10000 or len(segment2_text) > 10000:
+            print(f"⚠️  Segments still too long, falling back to 3-segment split")
+            return self._synthesize_long_chapter_in_three_segments(book_id, chapter_num, verses)
+
+        # Process both segments using the main synthesis method
+        print("🎤 Processing segment 1...")
+        segment1_result = self.synthesize_chapter_with_alignment(
+            book_id, chapter_num, segment1_verses, 1, 1, split_point)
+
+        print("🎤 Processing segment 2...")
+        segment2_result = self.synthesize_chapter_with_alignment(
+            book_id, chapter_num, segment2_verses, 2, split_point + 1, len(verses))
+
+        return {
+            "book_id": book_id,
+            "chapter_num": chapter_num,
+            "verse_count": len(verses),
+            "segments": 2,
+            "segment_info": [
+                {
+                    "segment_num": 1,
+                    "start_verse": 1,
+                    "end_verse": split_point,
+                    "verses": segment1_verses,
+                    "audio_path": segment1_result["segment_info"][0]["audio_path"]
+                },
+                {
+                    "segment_num": 2,
+                    "start_verse": split_point + 1,
+                    "end_verse": len(verses),
+                    "verses": segment2_verses,
+                    "audio_path": segment2_result["segment_info"][0]["audio_path"]
+                }
+            ]
+        }
+
+    def _synthesize_long_chapter_in_three_segments(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
+        """
+        Fallback method for extremely long chapters - split into 3 segments.
+        """
+        print(f"🔄 Splitting into 3 segments for {book_id} {chapter_num}")
+
+        # Find split points (roughly 1/3 each)
+        split1 = len(verses) // 3
+        split2 = (len(verses) * 2) // 3
+
+        segment1_verses = verses[:split1]
+        segment2_verses = verses[split1:split2]
+        segment3_verses = verses[split2:]
+
+        print(f"📋 3-segment split:")
+        print(
+            f"   Segment 1: verses 1-{split1} ({len(segment1_verses)} verses)")
+        print(
+            f"   Segment 2: verses {split1 + 1}-{split2} ({len(segment2_verses)} verses)")
+        print(
+            f"   Segment 3: verses {split2 + 1}-{len(verses)} ({len(segment3_verses)} verses)")
+
+        # Process all three segments using the main synthesis method
+        segment1_result = self.synthesize_chapter_with_alignment(
+            book_id, chapter_num, segment1_verses, 1, 1, split1)
+        segment2_result = self.synthesize_chapter_with_alignment(
+            book_id, chapter_num, segment2_verses, 2, split1 + 1, split2)
+        segment3_result = self.synthesize_chapter_with_alignment(
+            book_id, chapter_num, segment3_verses, 3, split2 + 1, len(verses))
+
+        return {
+            "book_id": book_id,
+            "chapter_num": chapter_num,
+            "verse_count": len(verses),
+            "segments": 3,
+            "segment_info": [
+                {
+                    "segment_num": 1,
+                    "start_verse": 1,
+                    "end_verse": split1,
+                    "verses": segment1_verses,
+                    "audio_path": segment1_result["segment_info"][0]["audio_path"]
+                },
+                {
+                    "segment_num": 2,
+                    "start_verse": split1 + 1,
+                    "end_verse": split2,
+                    "verses": segment2_verses,
+                    "audio_path": segment2_result["segment_info"][0]["audio_path"]
+                },
+                {
+                    "segment_num": 3,
+                    "start_verse": split2 + 1,
+                    "end_verse": len(verses),
+                    "verses": segment3_verses,
+                    "audio_path": segment3_result["segment_info"][0]["audio_path"]
+                }
+            ]
+        }

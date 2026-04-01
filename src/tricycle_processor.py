@@ -27,7 +27,7 @@ class TricycleProcessor:
         self.synthesis = AudioSynthesis()
 
     async def check_existing_chapters(self) -> List[int]:
-        """Check which chapters are already processed"""
+        """Check which chapters are already processed (complete verse coverage)"""
         processed = []
 
         if self.config.get("skip_existing", False):
@@ -40,23 +40,41 @@ class TricycleProcessor:
             try:
                 # Check for existing verse timestamps for the correct book
                 book_id = self.config['book']
-                existing_timestamps = session.query(VerseTimestamp.verse_ref).filter(
-                    VerseTimestamp.verse_ref.like(f"{book_id}.%")
-                ).distinct().all()
 
-                existing_chapters = set()
-                for (verse_ref,) in existing_timestamps:
-                    # Extract chapter number from verse_ref (e.g., "matt.2.1" -> 2)
-                    parts = verse_ref.split('.')
-                    if len(parts) >= 2:
-                        try:
-                            chapter_num = int(parts[1])
-                            existing_chapters.add(chapter_num)
-                        except ValueError:
-                            continue
+                # Get expected verse counts for all chapters in this book
+                from src.database import BibleIngestion
+                with BibleIngestion(settings.get_bible_db_path()) as bible:
+                    expected_verses = {}
+                    for chapter_num in self.config["chapters"]:
+                        verses = bible.get_verses(book_id, chapter_num)
+                        expected_verses[chapter_num] = len(verses)
 
-                processed = sorted(existing_chapters)
+                # Check each chapter for complete coverage
+                for chapter_num in self.config["chapters"]:
+                    expected_count = expected_verses[chapter_num]
 
+                    # Check for missing verses in the range
+                    missing_verses = []
+                    for verse_num in range(1, expected_count + 1):
+                        verse_ref = f"{book_id}.{chapter_num}.{verse_num}"
+                        exists = session.query(VerseTimestamp).filter_by(
+                            verse_ref=verse_ref).first()
+                        if not exists:
+                            missing_verses.append(verse_num)
+
+                    # Only mark as processed if no missing verses
+                    if not missing_verses:
+                        processed.append(chapter_num)
+                        print(
+                            f"✅ Chapter {chapter_num}: complete ({expected_count} verses)")
+                    else:
+                        print(
+                            f"🔄 Chapter {chapter_num}: incomplete - missing {len(missing_verses)} verses")
+                        if len(missing_verses) <= 5:  # Show details for small gaps
+                            print(f"   Missing: {missing_verses}")
+
+            except Exception as e:
+                print(f"❌ Error checking existing chapters: {e}")
             finally:
                 session.close()
 
@@ -247,44 +265,104 @@ class TricycleProcessor:
                     # Create full text for alignment
                     full_text = " ".join(verses)
 
-                    # Get real alignment data using the audio file
-                    alignment_data = await self.synthesis.get_forced_alignment(
-                        result['audio_path'], full_text)
+                    # Get real alignment data using the audio file(s)
+                    if result.get('segments', 1) == 1:
+                        # Single segment - normal flow
+                        alignment_data = await self.synthesis.get_forced_alignment(
+                            result['audio_path'], full_text)
 
-                    if alignment_data and "words" in alignment_data:
-                        logger.info(
-                            f"✅ Got forced alignment for chapter {chapter}: {len(alignment_data['words'])} words")
+                        if alignment_data and "words" in alignment_data:
+                            logger.info(
+                                f"✅ Got forced alignment for chapter {chapter}: {len(alignment_data['words'])} words")
 
-                        # Create aligned timestamps from forced alignment
-                        timestamps_data = self.synthesis.create_aligned_timestamps_from_forced_alignment(
-                            book_id, chapter, verses, result['audio_path'], alignment_data)
+                            # Create aligned timestamps from forced alignment
+                            timestamps_data = self.synthesis.create_aligned_timestamps_from_forced_alignment(
+                                book_id, chapter, verses, result['audio_path'], alignment_data)
 
-                        # Save timestamps to database (like the test script!)
-                        self.synthesis.save_timestamps_to_database(
-                            timestamps_data)
+                            # Save timestamps to database
+                            self.synthesis.save_timestamps_to_database(
+                                timestamps_data)
 
-                        # Update result with real alignment data (complete like test script!)
-                        result['alignment_data'] = alignment_data
-                        result['verse_timestamps'] = timestamps_data["verse_timestamps"]
-                        result['word_timestamps'] = timestamps_data["word_timestamps"]
-
-                        word_count = len(alignment_data.get('words', []))
-
-                        # Use word_timestamps for more accurate word count (like test script)
-                        if 'word_timestamps' in result:
-                            word_count = len(result['word_timestamps'])
-
-                        # Calculate confidence from loss (lower loss = higher confidence)
-                        loss = alignment_data.get('loss', 0.0)
-                        # Convert loss to confidence score (1.0 - loss gives us confidence)
-                        # Clamp between 0 and 1
-                        confidence_avg = max(0.0, min(1.0, 1.0 - loss))
-
+                            # Update result with real alignment data
+                            result['alignment_data'] = alignment_data
+                            result['verse_timestamps'] = timestamps_data["verse_timestamps"]
+                            result['word_timestamps'] = timestamps_data["word_timestamps"]
+                        else:
+                            logger.warning(
+                                f"⚠️ No alignment data returned for chapter {chapter}")
+                            word_count = 0
+                            confidence_avg = 0.0
                     else:
-                        logger.warning(
-                            f"⚠️ No alignment data returned for chapter {chapter}")
-                        word_count = 0
-                        confidence_avg = 0.0
+                        # Multiple segments - process each segment separately
+                        logger.info(
+                            f"🔄 Processing {result['segments']} segments for chapter {chapter}")
+
+                        all_verse_timestamps = []
+                        all_word_timestamps = []
+                        segment_losses = []
+
+                        for segment in result['segment_info']:
+                            segment_text = " ".join(segment['verses'])
+                            logger.info(
+                                f"🎤 Aligning segment {segment['segment_num']}: verses {segment['start_verse']}-{segment['end_verse']}")
+
+                            # Get forced alignment for this segment
+                            segment_alignment = await self.synthesis.get_forced_alignment(
+                                segment['audio_path'], segment_text)
+
+                            if segment_alignment and "words" in segment_alignment:
+                                logger.info(
+                                    f"✅ Got forced alignment for segment {segment['segment_num']}: {len(segment_alignment['words'])} words")
+
+                                # Collect loss for this segment
+                                segment_loss = segment_alignment.get(
+                                    'loss', 0.0)
+                                segment_losses.append(segment_loss)
+
+                                # Create aligned timestamps for this segment
+                                segment_timestamps = self.synthesis.create_aligned_timestamps_from_forced_alignment(
+                                    book_id, chapter, segment['verses'], segment['audio_path'], segment_alignment,
+                                    segment['segment_num'], segment['start_verse'], segment['end_verse'])
+
+                                # Save segment timestamps to database
+                                self.synthesis.save_timestamps_to_database(
+                                    segment_timestamps)
+
+                                # Collect all timestamps
+                                all_verse_timestamps.extend(
+                                    segment_timestamps["verse_timestamps"])
+                                all_word_timestamps.extend(
+                                    segment_timestamps["word_timestamps"])
+                            else:
+                                logger.warning(
+                                    f"❌ Failed to get alignment for segment {segment['segment_num']}")
+
+                        # Update result with combined alignment data
+                        result['alignment_data'] = {
+                            "segments": result['segments'],
+                            "processed": True,
+                            "segment_losses": segment_losses,
+                            "total_loss": sum(segment_losses)
+                        }
+                        result['verse_timestamps'] = all_verse_timestamps
+                        result['word_timestamps'] = all_word_timestamps
+
+                    # Calculate metrics (works for both single and multi-segment)
+                    word_count = len(result.get('word_timestamps', []))
+
+                    # Calculate confidence from loss (lower loss = higher confidence)
+                    if result.get('segments', 1) == 1:
+                        # Single segment - use alignment_data loss
+                        loss = result.get('alignment_data',
+                                          {}).get('loss', 0.0)
+                    else:
+                        # Multi-segment - use total loss from all segments
+                        loss = result.get('alignment_data', {}).get(
+                            'total_loss', 0.1)
+
+                    # Convert loss to confidence score (1.0 - loss gives us confidence)
+                    # Clamp between 0 and 1
+                    confidence_avg = max(0.0, min(1.0, 1.0 - loss))
 
                 except Exception as e:
                     logger.error(
@@ -325,10 +403,20 @@ class TricycleProcessor:
                     aligned_words = total_words  # All words are aligned
                     alignment_coverage = 1.0
 
+                # Handle audio_path for both single and multi-segment chapters
+                if result.get('segments', 1) == 1:
+                    audio_path = result['audio_path']
+                else:
+                    # For multi-segment, use first segment's path or descriptive text
+                    if result.get('segment_info') and len(result['segment_info']) > 0:
+                        audio_path = f"Multiple segments: {result['segment_info'][0]['audio_path']} + {result['segments']-1} more"
+                    else:
+                        audio_path = f"Multiple segments ({result['segments']} files)"
+
                 stats = {
                     "word_count": word_count,
                     "duration_ms": duration_ms,
-                    "audio_path": result['audio_path'],
+                    "audio_path": audio_path,
                     "confidence_avg": confidence_avg,
                     "alignment_coverage": alignment_coverage  # 📊 Step 5: Additional metric
                 }
