@@ -1,7 +1,6 @@
-from src.audio_synthesis import AudioSynthesis
-from src.config import settings
 from flask import Flask, jsonify, send_file, Response, request
 from pydub import AudioSegment
+from typing import List, Tuple
 import sqlite3
 import io
 import os
@@ -10,6 +9,8 @@ import sys
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.config import settings
+from src.audio_synthesis import AudioSynthesis
 
 app = Flask(__name__)
 
@@ -37,11 +38,113 @@ def get_db_connection(version="kjv"):
     return conn
 
 
+def detect_segments_needed(verses: List[sqlite3.Row]) -> List[str]:
+    """Detect if verses span multiple segments by checking file paths"""
+    file_paths = set(verse['file_path'] for verse in verses)
+    return list(file_paths)  # Different file paths = multiple segments
+
+
+def group_verses_by_segment(verses: List[sqlite3.Row]) -> List[Tuple[str, List[sqlite3.Row]]]:
+    """Group verses by their audio file path (segment)"""
+    segments = {}
+    for verse in verses:
+        file_path = verse['file_path']
+        if file_path not in segments:
+            segments[file_path] = []
+        segments[file_path].append(verse)
+
+    return [(file_path, verse_list) for file_path, verse_list in segments.items()]
+
+
+def apply_timing_offsets_to_segments(segment_groups: List[Tuple[str, List[sqlite3.Row]]]) -> List[dict]:
+    """Apply timing offsets to verses in segments 2+ to match merged audio timing"""
+    PAUSE_MS = 650  # Same pause as in audio merging
+    adjusted_verses = []
+    cumulative_offset = 0
+
+    for i, (file_path, verses) in enumerate(segment_groups):
+        if i == 0:
+            # First segment: no offset needed
+            for verse in verses:
+                adjusted_verses.append({
+                    'verse_ref': verse['verse_ref'],
+                    'start_ms': verse['start_ms'],
+                    'end_ms': verse['end_ms'],
+                    'file_path': verse['file_path']
+                })
+            # Calculate duration of this segment for next segment's offset
+            if verses:
+                segment_duration = verses[-1]['end_ms']
+                cumulative_offset += segment_duration + PAUSE_MS
+        else:
+            # Subsequent segments: apply cumulative offset
+            for verse in verses:
+                adjusted_verses.append({
+                    'verse_ref': verse['verse_ref'],
+                    'start_ms': verse['start_ms'] + cumulative_offset,
+                    'end_ms': verse['end_ms'] + cumulative_offset,
+                    'file_path': verse['file_path']
+                })
+
+            # Update cumulative offset for next segment
+            if verses:
+                segment_duration = verses[-1]['end_ms'] - verses[0]['start_ms']
+                cumulative_offset += segment_duration + PAUSE_MS
+
+    return adjusted_verses
+
+
+def merge_and_serve_segments(segment_groups: List[Tuple[str, List[sqlite3.Row]]], start_verse: int, end_verse: int, book: str, chapter: int) -> Response:
+    """Merge audio from multiple segments with pause between them"""
+    PAUSE_MS = 650  # 650ms pause between segments
+    merged_audio = AudioSegment.empty()
+
+    for i, (file_path, verses) in enumerate(segment_groups):
+        # Load the segment audio file
+        if not os.path.exists(file_path):
+            full_path = f"{settings.audio_storage_path}/{file_path}"
+            if not os.path.exists(full_path):
+                return jsonify({"error": f"Audio file not found: {file_path}"}), 404
+            file_path = full_path
+
+        if file_path.endswith('.m4a'):
+            segment_audio = AudioSegment.from_file(file_path, format="mp4")
+        else:
+            segment_audio = AudioSegment.from_mp3(file_path)
+
+        # Find the first and last verses we need from this segment
+        first_needed = verses[0]
+        last_needed = verses[-1]
+
+        # Extract the relevant portion
+        segment_portion = segment_audio[first_needed['start_ms']                                        :last_needed['end_ms']]
+
+        # Add pause between segments (but not after the last segment)
+        if i < len(segment_groups) - 1:
+            segment_portion += AudioSegment.silent(duration=PAUSE_MS)
+
+        # Merge into final audio
+        merged_audio += segment_portion
+
+    # Convert to bytes for streaming (use M4A format for consistency)
+    buffer = io.BytesIO()
+    merged_audio.export(buffer, format="mp4", codec="aac")
+    buffer.seek(0)
+
+    return Response(
+        buffer.getvalue(),
+        mimetype="audio/x-m4a",
+        headers={
+            "Content-Disposition": f"inline; filename={book}_{chapter}_{start_verse}-{end_verse}.m4a"
+        }
+    )
+
+
 @app.route('/')
 def root():
     return jsonify({
         "message": "Bible Audio API - PythonAnywhere",
-        "scope": "john-1-5",
+        "scope": "all books",
         "status": "testing",
         "version": "0.1.0",
         "features": ["verse_audio", "word_timestamps", "search"]
@@ -112,7 +215,7 @@ def get_verse_audio(book, chapter, verse_range):
 
 
 def get_verse_audio_impl(version, book, chapter, verse_range):
-    """Implementation for verse audio endpoints"""
+    """Implementation for verse audio endpoints with segment support"""
     # Parse verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
     try:
         if '-' in verse_range:
@@ -130,61 +233,86 @@ def get_verse_audio_impl(version, book, chapter, verse_range):
     try:
         cursor = conn.cursor()
 
-        cursor.execute(
-            "SELECT start_ms, end_ms FROM verse_timestamps WHERE verse_ref = ?", (f"{book.lower()}.{chapter}.{start_verse}",))
-        first_verse = cursor.fetchone()
+        # Build verse references for the range
+        verse_refs = []
+        for verse_num in range(start_verse, end_verse + 1):
+            verse_refs.append(f"{book.lower()}.{chapter}.{verse_num}")
 
+        # Query all verses in the range
+        placeholders = ','.join(['?' for _ in verse_refs])
         cursor.execute(
-            "SELECT start_ms, end_ms FROM verse_timestamps WHERE verse_ref = ?", (f"{book.lower()}.{chapter}.{end_verse}",))
-        last_verse = cursor.fetchone()
+            f"SELECT verse_ref, start_ms, end_ms, file_path FROM verse_timestamps WHERE verse_ref IN ({placeholders}) ORDER BY verse_ref",
+            verse_refs
+        )
+        verses = cursor.fetchall()
 
-        if not first_verse or not last_verse:
+        if not verses:
             return jsonify({"error": f"Verse {verse_range} not found for version {version}"}), 404
 
-        # Use structured audio path with version
-        audio_file = audio_synthesis.get_full_audio_path(
-            book.lower(), int(chapter), "m4a", version)
-        if not os.path.exists(audio_file):
-            # Fallback to MP3 if M4A doesn't exist
+        # Check if verses span multiple segments
+        segment_paths = detect_segments_needed(verses)
+
+        if len(segment_paths) == 1:
+            # Single segment - use existing logic
+            first_verse = verses[0]
+            last_verse = verses[-1]
+
+            # Use structured audio path with version
             audio_file = audio_synthesis.get_full_audio_path(
-                book.lower(), int(chapter), "mp3", version)
+                book.lower(), int(chapter), "m4a", version)
             if not os.path.exists(audio_file):
-                return jsonify({"error": "Audio file not found"}), 404
+                # Fallback to MP3 if M4A doesn't exist
+                audio_file = audio_synthesis.get_full_audio_path(
+                    book.lower(), int(chapter), "mp3", version)
+                if not os.path.exists(audio_file):
+                    return jsonify({"error": "Audio file not found"}), 404
 
-        # Load and process audio (handle both MP3 and M4A)
-        if audio_file.endswith('.m4a'):
-            audio = AudioSegment.from_file(audio_file, format="mp4")
+            # Load the audio file
+            if audio_file.endswith('.m4a'):
+                audio = AudioSegment.from_file(audio_file, format="mp4")
+            else:
+                audio = AudioSegment.from_mp3(audio_file)
+
+            # Extract the range segment
+            range_segment = audio[first_verse['start_ms']:last_verse['end_ms']]
+
+            # Convert to bytes for streaming
+            buffer = io.BytesIO()
+
+            # Export as AAC for consistency
+            range_segment.export(buffer, format="mp4", codec="aac")
+
+            buffer.seek(0)
+
+            return Response(
+                buffer.getvalue(),
+                mimetype="audio/x-m4a",  # M4A MIMIE type
+                headers={
+                    "Content-Disposition": f"inline; filename={book}_{chapter}_{start_verse}-{end_verse}.m4a"
+                }
+            )
         else:
-            audio = AudioSegment.from_mp3(audio_file)
-        start_ms = first_verse["start_ms"]
-        end_ms = last_verse["end_ms"]
-        range_audio = audio[start_ms:end_ms]
+            # Multiple segments - merge them
+            segment_groups = group_verses_by_segment(verses)
+            return merge_and_serve_segments(segment_groups, start_verse, end_verse, book, int(chapter))
 
-        buffer = io.BytesIO()
-
-        # Export as AAC for consistency
-        range_audio.export(buffer, format="mp4", codec="aac")
-
-        buffer.seek(0)
-
-        return Response(
-            buffer.read(),
-            mimetype="audio/x-m4a",  # M4A MIME type
-            headers={
-                "Content-Disposition": f"inline; filename=john_1_{start_verse}-{end_verse}.m4a"}
-        )
     finally:
         conn.close()
 
 
-@app.route('/api/verses/john/1/<verse_range>/info')
-def get_verse_info(verse_range):
-    """Get verse info with optional word-level timestamps
+@app.route('/api/verses/<version>/<book>/<chapter>/<verse_range>/info')
+def get_verse_info_with_version(version, book, chapter, verse_range):
+    return get_verse_info_impl(version, book, chapter, verse_range)
 
-    Query Parameters:
-    - include_words: Set to 'true' to include word-level timestamps
-    """
-    # Parse verse range
+
+@app.route('/api/verses/<book>/<chapter>/<verse_range>/info')
+def get_verse_info(book, chapter, verse_range):
+    return get_verse_info_impl("kjv", book, chapter, verse_range)
+
+
+def get_verse_info_impl(version, book, chapter, verse_range):
+    """Implementation for verse info endpoints with segment-aware timing"""
+    # Parse verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
     try:
         if '-' in verse_range:
             start_verse, end_verse = map(int, verse_range.split('-'))
@@ -194,136 +322,105 @@ def get_verse_info(verse_range):
         return jsonify({"error": f"Invalid verse range: {verse_range}"}), 400
 
     if start_verse < 1 or end_verse > 51 or start_verse > end_verse:
-        return jsonify({"error": f"Invalid range for John 1: {verse_range}"}), 400
+        return jsonify({"error": f"Invalid range for {book} {chapter}: {verse_range}"}), 400
 
     # Get query parameter
     include_words = request.args.get(
         'include_words', 'false').lower() == 'true'
 
-    conn = get_db_connection()
+    # Get database connection for version
+    conn = get_db_connection(version)
     try:
-        verses = []
-        total_words = 0
+        cursor = conn.cursor()
 
+        # Build verse references for the range
+        verse_refs = []
         for verse_num in range(start_verse, end_verse + 1):
-            verse_ref = f"john.1.{verse_num}"
+            verse_refs.append(f"{book.lower()}.{chapter}.{verse_num}")
 
-            # Get verse-level timing
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT start_ms, end_ms FROM verse_timestamps WHERE verse_ref = ?", (verse_ref,))
-            verse_timing = cursor.fetchone()
-
-            if not verse_timing:
-                continue
-
-            verse_data = {
-                "verse_ref": verse_ref,
-                "start_ms": verse_timing["start_ms"],
-                "end_ms": verse_timing["end_ms"],
-                "duration_ms": verse_timing["end_ms"] - verse_timing["start_ms"]
-            }
-
-            # Add word timestamps if requested
-            if include_words:
-                cursor.execute("""
-                    SELECT word, start_ms, end_ms, word_index, confidence_score
-                    FROM word_timestamps 
-                    WHERE verse_ref = ? 
-                    ORDER BY word_index
-                """, (verse_ref,))
-                word_rows = cursor.fetchall()
-
-                # Build word array
-                words = []
-                for word_row in word_rows:
-                    words.append({
-                        "word": word_row["word"],
-                        "start_ms": word_row["start_ms"],
-                        "end_ms": word_row["end_ms"],
-                        "word_index": word_row["word_index"],
-                        "confidence_score": word_row["confidence_score"]
-                    })
-
-                verse_data["words"] = words
-                verse_data["word_count"] = len(words)
-                total_words += len(words)
-
-            verses.append(verse_data)
+        # Query all verses in the range
+        placeholders = ','.join(['?' for _ in verse_refs])
+        cursor.execute(
+            f"SELECT verse_ref, start_ms, end_ms, file_path FROM verse_timestamps WHERE verse_ref IN ({placeholders}) ORDER BY verse_ref",
+            verse_refs
+        )
+        verses = cursor.fetchall()
 
         if not verses:
-            return jsonify({"error": f"Verses {verse_range} not found"}), 404
+            return jsonify({"error": f"Verse {verse_range} not found for version {version}"}), 404
 
-        response = {
-            "book": "john",
-            "chapter": 1,
+        # Check if verses span multiple segments and apply timing offsets if needed
+        segment_paths = detect_segments_needed(verses)
+
+        if len(segment_paths) > 1:
+            # Multiple segments - apply timing offsets to match merged audio
+            segment_groups = group_verses_by_segment(verses)
+            adjusted_verses = apply_timing_offsets_to_segments(segment_groups)
+            verses_to_process = adjusted_verses
+        else:
+            # Single segment - use original verses
+            verses_to_process = verses
+
+        # Prepare verse data with potentially adjusted timing
+        verse_data = []
+        for verse in verses_to_process:
+            verse_info = {
+                "verse_ref": verse['verse_ref'],
+                "start_ms": verse['start_ms'],
+                "end_ms": verse['end_ms'],
+                "word_count": 0  # Will be calculated if needed
+            }
+
+            # Add word-level timestamps if requested
+            if include_words:
+                # Get word timestamps for this verse
+                cursor.execute(
+                    "SELECT word, start_ms, end_ms FROM word_timestamps WHERE verse_ref = ? ORDER BY start_ms",
+                    (verse['verse_ref'],)
+                )
+                word_rows = cursor.fetchall()
+
+                if len(segment_paths) > 1:
+                    # Apply timing offset for cross-segment requests
+                    original_verse = next(
+                        v for v in verses if v['verse_ref'] == verse['verse_ref'])
+                    timing_offset = verse['start_ms'] - \
+                        original_verse['start_ms']
+
+                    adjusted_words = []
+                    for word_row in word_rows:
+                        adjusted_words.append({
+                            "word": word_row['word'],
+                            "start_ms": word_row['start_ms'] + timing_offset,
+                            "end_ms": word_row['end_ms'] + timing_offset
+                        })
+                    verse_info["words"] = adjusted_words
+                    verse_info["word_count"] = len(adjusted_words)
+                else:
+                    # Single segment - use original word timestamps
+                    verse_info["words"] = [
+                        {
+                            "word": word_row['word'],
+                            "start_ms": word_row['start_ms'],
+                            "end_ms": word_row['end_ms']
+                        }
+                        for word_row in word_rows
+                    ]
+                    verse_info["word_count"] = len(word_rows)
+
+            verse_data.append(verse_info)
+
+        # Return JSON data
+        return jsonify({
+            "book": book,
+            "chapter": int(chapter),
             "start_verse": start_verse,
             "end_verse": end_verse,
-            "verse_count": len(verses),
-            "start_ms": verses[0]["start_ms"],
-            "end_ms": verses[-1]["end_ms"],
-            "total_duration_ms": verses[-1]["end_ms"] - verses[0]["start_ms"],
-            "verses": verses
-        }
-
-        # Add word count and total words if words were included
-        if include_words:
-            response["total_words"] = total_words
-
-        return response
-
-    finally:
-        conn.close()
-
-
-@app.route('/api/verses/john/1/<verse_range>/words')
-def get_verse_words(verse_range):
-    """Get just the word timestamps (lighter response)"""
-    # Parse verse range
-    try:
-        if '-' in verse_range:
-            start_verse, end_verse = map(int, verse_range.split('-'))
-        else:
-            start_verse = end_verse = int(verse_range)
-    except ValueError:
-        return jsonify({"error": f"Invalid verse range: {verse_range}"}), 400
-
-    if start_verse < 1 or end_verse > 51 or start_verse > end_verse:
-        return jsonify({"error": f"Invalid range for John 1: {verse_range}"}), 400
-
-    conn = get_db_connection()
-    try:
-        all_words = []
-
-        for verse_num in range(start_verse, end_verse + 1):
-            verse_ref = f"john.1.{verse_num}"
-
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT word, start_ms, end_ms, word_index
-                FROM word_timestamps 
-                WHERE verse_ref = ? 
-                ORDER BY word_index
-            """, (verse_ref,))
-
-            verse_words = [
-                {
-                    "text": row["word"],
-                    "start_ms": row["start_ms"],
-                    "end_ms": row["end_ms"],
-                    "index": row["word_index"],
-                    "verse_ref": verse_ref
-                }
-                for row in cursor.fetchall()
-            ]
-
-            all_words.extend(verse_words)
-
-        return {
-            "verse_range": verse_range,
-            "total_words": len(all_words),
-            "words": all_words
-        }
+            "version": version,
+            "segments": len(segment_paths),
+            "verse_count": len(verse_data),
+            "verses": verse_data
+        })
 
     finally:
         conn.close()
@@ -399,45 +496,5 @@ def get_chapter_audio_impl(version, book, chapter):
     )
 
 
-@app.route('/api/chapters/john/1/verses')
-def get_chapter_verses():
-    conn = get_db_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT verse_ref, start_ms, end_ms FROM verse_timestamps WHERE verse_ref LIKE 'john.1.%' ORDER BY verse_ref")
-        results = cursor.fetchall()
-
-        if not results:
-            return jsonify({"error": "Chapter verses not found"}), 404
-
-        verses = []
-        for result in results:
-            verses.append({
-                "verse_ref": result["verse_ref"],
-                "start_ms": result["start_ms"],
-                "end_ms": result["end_ms"],
-                "duration_ms": result["end_ms"] - result["start_ms"]
-            })
-
-        return verses
-    finally:
-        conn.close()
-
-
-@app.route('/audio/john_1.m4a')
-def serve_audio():
-    audio_file = "john_1.m4a"
-
-    if not os.path.exists(audio_file):
-        return jsonify({"error": "Audio file not found"}), 404
-
-    return send_file(
-        audio_file,
-        mimetype="audio/x-m4a",
-        download_name="john_1.m4a"
-    )
-
-
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000)
+    app.run(host='0.0.0.0', port=8000)
