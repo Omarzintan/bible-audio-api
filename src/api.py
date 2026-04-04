@@ -260,10 +260,13 @@ async def get_verse_info_impl(book: str, chapter: int, start_verse: int, end_ver
     for verse_num in range(start_verse, end_verse + 1):
         verse_refs.append(f"{book_lower}.{chapter}.{verse_num}")
 
-    # Query verses
+    # Query verses and sort numerically by verse number
     verses = db.query(VerseTimestamp).filter(
         VerseTimestamp.verse_ref.in_(verse_refs)
-    ).order_by(VerseTimestamp.verse_ref).all()
+    ).all()
+
+    # Sort verses numerically by verse number instead of alphabetically
+    verses.sort(key=lambda v: int(v.verse_ref.split('.')[-1]))
 
     if not verses:
         raise HTTPException(
@@ -492,10 +495,13 @@ async def get_verse_audio_impl(book: str, chapter: int, start_verse: int, end_ve
     for verse_num in range(start_verse, end_verse + 1):
         verse_refs.append(f"{book_lower}.{chapter}.{verse_num}")
 
-    # Query verses
+    # Query verses and sort numerically by verse number
     verses = db.query(VerseTimestamp).filter(
         VerseTimestamp.verse_ref.in_(verse_refs)
-    ).order_by(VerseTimestamp.verse_ref).all()
+    ).all()
+
+    # Sort verses numerically by verse number instead of alphabetically
+    verses.sort(key=lambda v: int(v.verse_ref.split('.')[-1]))
 
     if not verses:
         raise HTTPException(

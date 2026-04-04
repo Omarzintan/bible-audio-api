@@ -9,8 +9,8 @@ import sys
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.config import settings
 from src.audio_synthesis import AudioSynthesis
+from src.config import settings
 
 app = Flask(__name__)
 
@@ -117,7 +117,8 @@ def merge_and_serve_segments(segment_groups: List[Tuple[str, List[sqlite3.Row]]]
         last_needed = verses[-1]
 
         # Extract the relevant portion
-        segment_portion = segment_audio[first_needed['start_ms']                                        :last_needed['end_ms']]
+        segment_portion = segment_audio[first_needed['start_ms']
+            :last_needed['end_ms']]
 
         # Add pause between segments (but not after the last segment)
         if i < len(segment_groups) - 1:
@@ -241,10 +242,13 @@ def get_verse_audio_impl(version, book, chapter, verse_range):
         # Query all verses in the range
         placeholders = ','.join(['?' for _ in verse_refs])
         cursor.execute(
-            f"SELECT verse_ref, start_ms, end_ms, file_path FROM verse_timestamps WHERE verse_ref IN ({placeholders}) ORDER BY verse_ref",
+            f"SELECT verse_ref, start_ms, end_ms, file_path FROM verse_timestamps WHERE verse_ref IN ({placeholders})",
             verse_refs
         )
         verses = cursor.fetchall()
+
+        # Sort verses numerically by verse number instead of alphabetically
+        verses.sort(key=lambda v: int(v['verse_ref'].split('.')[-1]))
 
         if not verses:
             return jsonify({"error": f"Verse {verse_range} not found for version {version}"}), 404
@@ -341,10 +345,13 @@ def get_verse_info_impl(version, book, chapter, verse_range):
         # Query all verses in the range
         placeholders = ','.join(['?' for _ in verse_refs])
         cursor.execute(
-            f"SELECT verse_ref, start_ms, end_ms, file_path FROM verse_timestamps WHERE verse_ref IN ({placeholders}) ORDER BY verse_ref",
+            f"SELECT verse_ref, start_ms, end_ms, file_path FROM verse_timestamps WHERE verse_ref IN ({placeholders})",
             verse_refs
         )
         verses = cursor.fetchall()
+
+        # Sort verses numerically by verse number instead of alphabetically
+        verses.sort(key=lambda v: int(v['verse_ref'].split('.')[-1]))
 
         if not verses:
             return jsonify({"error": f"Verse {verse_range} not found for version {version}"}), 404
