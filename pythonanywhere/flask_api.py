@@ -117,8 +117,7 @@ def merge_and_serve_segments(segment_groups: List[Tuple[str, List[sqlite3.Row]]]
         last_needed = verses[-1]
 
         # Extract the relevant portion
-        segment_portion = segment_audio[first_needed['start_ms']
-            :last_needed['end_ms']]
+        segment_portion = segment_audio[first_needed['start_ms']:last_needed['end_ms']]
 
         # Add pause between segments (but not after the last segment)
         if i < len(segment_groups) - 1:
@@ -226,7 +225,7 @@ def get_verse_audio_impl(version, book, chapter, verse_range):
     except ValueError:
         return jsonify({"error": f"Invalid verse range: {verse_range}"}), 400
 
-    if start_verse < 1 or end_verse > 51 or start_verse > end_verse:
+    if start_verse < 1 or start_verse > end_verse:
         return jsonify({"error": f"Invalid range for {book} {chapter}: {verse_range}"}), 400
 
     # Get database connection for version
@@ -257,19 +256,19 @@ def get_verse_audio_impl(version, book, chapter, verse_range):
         segment_paths = detect_segments_needed(verses)
 
         if len(segment_paths) == 1:
-            # Single segment - use existing logic
+            # Single segment - use the segment-specific file path from database
             first_verse = verses[0]
             last_verse = verses[-1]
 
-            # Use structured audio path with version
-            audio_file = audio_synthesis.get_full_audio_path(
-                book.lower(), int(chapter), "m4a", version)
+            # Use the file path from the database (segment-specific)
+            audio_file = first_verse['file_path']
             if not os.path.exists(audio_file):
-                # Fallback to MP3 if M4A doesn't exist
-                audio_file = audio_synthesis.get_full_audio_path(
-                    book.lower(), int(chapter), "mp3", version)
-                if not os.path.exists(audio_file):
-                    return jsonify({"error": "Audio file not found"}), 404
+                # Try full path if relative path doesn't work
+                full_path = f"{settings.audio_storage_path}/{audio_file}"
+                if os.path.exists(full_path):
+                    audio_file = full_path
+                else:
+                    return jsonify({"error": f"Audio file not found: {audio_file}"}), 404
 
             # Load the audio file
             if audio_file.endswith('.m4a'):
@@ -325,7 +324,7 @@ def get_verse_info_impl(version, book, chapter, verse_range):
     except ValueError:
         return jsonify({"error": f"Invalid verse range: {verse_range}"}), 400
 
-    if start_verse < 1 or end_verse > 51 or start_verse > end_verse:
+    if start_verse < 1 or start_verse > end_verse:
         return jsonify({"error": f"Invalid range for {book} {chapter}: {verse_range}"}), 400
 
     # Get query parameter
