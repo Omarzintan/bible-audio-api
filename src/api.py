@@ -2,7 +2,7 @@ from src.database import get_verse_with_words
 from src.audio_synthesis import AudioSynthesis
 from src.config import settings
 from src.database import VerseTimestamp, init_database
-from typing import Optional, List, Tuple
+from typing import Optional, List
 from sqlalchemy.orm import sessionmaker, Session
 from pydub import AudioSegment
 from fastapi.responses import FileResponse, StreamingResponse
@@ -33,143 +33,6 @@ def get_db():
         yield db
     finally:
         db.close()
-
-
-def detect_segments_needed(verses: List[VerseTimestamp]) -> List[str]:
-    """Detect if verses span multiple segments by checking file paths"""
-    file_paths = set(verse.file_path for verse in verses)
-    return list(file_paths)  # Different file paths = multiple segments
-
-
-def group_verses_by_segment(verses: List[VerseTimestamp]) -> List[Tuple[str, List[VerseTimestamp]]]:
-    """Group verses by their audio file path (segment)"""
-    segments = {}
-    for verse in verses:
-        file_path = verse.file_path
-        if file_path not in segments:
-            segments[file_path] = []
-        segments[file_path].append(verse)
-
-    return [(file_path, verse_list) for file_path, verse_list in segments.items()]
-
-
-def serve_single_segment(verses: List[VerseTimestamp], start_verse: int, end_verse: int, book: str, chapter: int) -> StreamingResponse:
-    """Serve audio from a single segment (existing logic)"""
-    first_verse = verses[0]
-    last_verse = verses[-1]
-
-    if not os.path.exists(first_verse.file_path):
-        # Try to construct full path from relative path
-        full_path = f"{settings.audio_storage_path}/{first_verse.file_path}"
-        if not os.path.exists(full_path):
-            raise HTTPException(status_code=404, detail="Audio file not found")
-        first_verse.file_path = full_path
-
-    # Load the audio file
-    if first_verse.file_path.endswith('.m4a'):
-        audio = AudioSegment.from_file(first_verse.file_path, format="mp4")
-    else:
-        audio = AudioSegment.from_mp3(first_verse.file_path)
-
-    # Extract the range segment
-    start_ms = first_verse.start_ms
-    end_ms = last_verse.end_ms
-    range_segment = audio[start_ms:end_ms]
-
-    # Convert to bytes for streaming
-    buffer = io.BytesIO()
-    range_segment.export(buffer, format="mp3")
-    buffer.seek(0)
-
-    return StreamingResponse(
-        io.BytesIO(buffer.getvalue()),
-        media_type="audio/mpeg",
-        headers={
-            "Content-Disposition": f"inline; filename={book}_{chapter}_{start_verse}-{end_verse}.mp3"
-        }
-    )
-
-
-def merge_and_serve_segments(segment_groups: List[Tuple[str, List[VerseTimestamp]]], start_verse: int, end_verse: int, book: str, chapter: int) -> StreamingResponse:
-    """Merge audio from multiple segments with pause between them"""
-    PAUSE_MS = 650  # 650ms pause between segments
-    merged_audio = AudioSegment.empty()
-    timing_offset = 0
-
-    for i, (file_path, verses) in enumerate(segment_groups):
-        # Load the segment audio file
-        if not os.path.exists(file_path):
-            full_path = f"{settings.audio_storage_path}/{file_path}"
-            if not os.path.exists(full_path):
-                raise HTTPException(
-                    status_code=404, detail=f"Audio file not found: {file_path}")
-            file_path = full_path
-
-        if file_path.endswith('.m4a'):
-            segment_audio = AudioSegment.from_file(file_path, format="mp4")
-        else:
-            segment_audio = AudioSegment.from_mp3(file_path)
-
-        # Find the first and last verses we need from this segment
-        first_needed = verses[0]
-        last_needed = verses[-1]
-
-        # Extract the relevant portion
-        segment_portion = segment_audio[first_needed.start_ms:last_needed.end_ms]
-
-        # Add pause between segments (but not after the last segment)
-        if i < len(segment_groups) - 1:
-            segment_portion += AudioSegment.silent(duration=PAUSE_MS)
-
-        # Merge into final audio
-        merged_audio += segment_portion
-
-    # Convert to bytes for streaming (use M4A format for consistency)
-    buffer = io.BytesIO()
-    merged_audio.export(buffer, format="mp4", codec="aac")
-    buffer.seek(0)
-
-    return StreamingResponse(
-        io.BytesIO(buffer.getvalue()),
-        media_type="audio/x-m4a",
-        headers={
-            "Content-Disposition": f"inline; filename={book}_{chapter}_{start_verse}-{end_verse}.m4a"
-        }
-    )
-
-
-def apply_timing_offsets_to_segments(segment_groups: List[Tuple[str, List[VerseTimestamp]]]) -> List[VerseTimestamp]:
-    """Apply timing offsets to verses in segments 2+ to match merged audio timing"""
-    PAUSE_MS = 650  # Same pause as in merge_and_serve_segments
-    adjusted_verses = []
-    cumulative_offset = 0
-
-    for i, (file_path, verses) in enumerate(segment_groups):
-        if i == 0:
-            # First segment: no offset needed
-            adjusted_verses.extend(verses)
-            # Calculate duration of this segment for next segment's offset
-            if verses:
-                segment_duration = verses[-1].end_ms
-                cumulative_offset += segment_duration + PAUSE_MS
-        else:
-            # Subsequent segments: apply cumulative offset
-            for verse in verses:
-                # Create a copy with adjusted timing
-                adjusted_verse = VerseTimestamp()
-                adjusted_verse.verse_ref = verse.verse_ref
-                adjusted_verse.start_ms = verse.start_ms + cumulative_offset
-                adjusted_verse.end_ms = verse.end_ms + cumulative_offset
-                adjusted_verse.file_path = verse.file_path
-                adjusted_verse.words = verse.words
-                adjusted_verses.append(adjusted_verse)
-
-            # Update cumulative offset for next segment
-            if verses:
-                segment_duration = verses[-1].end_ms - verses[0].start_ms
-                cumulative_offset += segment_duration + PAUSE_MS
-
-    return adjusted_verses
 
 
 @app.get("/")
@@ -485,6 +348,119 @@ async def get_verse_audio(
     return await get_verse_audio_impl(book, chapter, start_verse, end_verse, db, "kjv")
 
 
+@app.get("/api/verses/{version}/{book}/{chapter}/{verse_range}/stream")
+async def get_verse_stream_with_version(
+    version: str,
+    book: str,
+    chapter: int,
+    verse_range: str,
+    db: Session = Depends(get_db)
+):
+    """
+    Return audio URL(s) and timing info for client-side streaming for specific Bible version.
+    Single segment: returns one URL + verse seek positions.
+    Multi-segment: returns per-segment URLs + timing offsets for ConcatenatingAudioSource.
+
+    Example: /api/verses/kjv/john/1/1-5/stream
+    """
+    try:
+        if '-' in verse_range:
+            start_verse, end_verse = map(int, verse_range.split('-'))
+        else:
+            start_verse = end_verse = int(verse_range)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid verse range format: {verse_range}")
+
+    if start_verse > end_verse:
+        raise HTTPException(
+            status_code=400, detail="Start verse cannot be greater than end verse")
+
+    return await get_verse_stream_impl(book, chapter, start_verse, end_verse, db, version)
+
+
+@app.get("/api/verses/{book}/{chapter}/{verse_range}/stream")
+async def get_verse_stream(
+    book: str,
+    chapter: int,
+    verse_range: str,
+    db: Session = Depends(get_db)
+):
+    """
+    Return audio URL(s) and timing info for client-side streaming (default KJV version).
+    Single segment: returns one URL + verse seek positions.
+    Multi-segment: returns per-segment URLs + timing offsets for ConcatenatingAudioSource.
+
+    Example: /api/verses/john/1/1-5/stream
+    """
+    try:
+        if '-' in verse_range:
+            start_verse, end_verse = map(int, verse_range.split('-'))
+        else:
+            start_verse = end_verse = int(verse_range)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid verse range format: {verse_range}")
+
+    if start_verse > end_verse:
+        raise HTTPException(
+            status_code=400, detail="Start verse cannot be greater than end verse")
+
+    return await get_verse_stream_impl(book, chapter, start_verse, end_verse, db, "kjv")
+
+
+async def get_verse_stream_impl(book: str, chapter: int, start_verse: int, end_verse: int, db: Session, version: str):
+    """Return audio URL(s) and timing info for client-side streaming.
+    Single segment: returns one URL + verse seek positions.
+    Multi-segment: returns per-segment URLs + timing offsets for ConcatenatingAudioSource.
+    """
+    book_lower = book.lower()
+
+    verse_refs = [f"{book_lower}.{chapter}.{v}" for v in range(
+        start_verse, end_verse + 1)]
+
+    verses = db.query(VerseTimestamp).filter(
+        VerseTimestamp.verse_ref.in_(verse_refs)
+    ).all()
+    verses.sort(key=lambda v: int(v.verse_ref.split('.')[-1]))
+
+    if not verses:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Verses {book} {chapter}:{start_verse}-{end_verse} not found for version {version}"
+        )
+
+    audio_url = f"/audio/{verses[0].file_path.removeprefix('audio/')}"
+
+    return {
+        "type": "single",
+        "book": book,
+        "chapter": chapter,
+        "start_verse": start_verse,
+        "end_verse": end_verse,
+        "version": version,
+        "url": audio_url,
+        "start_ms": verses[0].start_ms,
+        "end_ms": verses[-1].end_ms,
+        "verses": [
+            {"verse_ref": v.verse_ref, "start_ms": v.start_ms, "end_ms": v.end_ms}
+            for v in verses
+        ]
+    }
+
+
+@app.get("/audio/{file_path:path}")
+async def serve_audio_file(file_path: str):
+    """Serve static audio file with Range support for client-side seeking"""
+    resolved = file_path
+    if not os.path.exists(resolved):
+        resolved = f"{settings.audio_storage_path}/{file_path}"
+        if not os.path.exists(resolved):
+            raise HTTPException(
+                status_code=404, detail=f"Audio file not found: {file_path}")
+    return FileResponse(resolved, media_type="audio/x-m4a")
+
+
 async def get_verse_audio_impl(book: str, chapter: int, start_verse: int, end_verse: int, db: Session, version: str = "kjv"):
     """Implementation for verse audio endpoints - returns audio stream with segment support"""
     # Convert book name to lowercase for database queries
@@ -509,16 +485,35 @@ async def get_verse_audio_impl(book: str, chapter: int, start_verse: int, end_ve
             detail=f"Verses {book} {chapter}:{start_verse}-{end_verse} not found for version {version}"
         )
 
-    # Check if verses span multiple segments
-    segment_paths = detect_segments_needed(verses)
+    first_verse = verses[0]
+    last_verse = verses[-1]
 
-    if len(segment_paths) == 1:
-        # Single segment - use existing logic
-        return serve_single_segment(verses, start_verse, end_verse, book, chapter)
+    audio_file = first_verse.file_path
+    if not os.path.exists(audio_file):
+        full_path = f"{settings.audio_storage_path}/{audio_file}"
+        if os.path.exists(full_path):
+            audio_file = full_path
+        else:
+            raise HTTPException(
+                status_code=404, detail=f"Audio file not found: {audio_file}")
+
+    if audio_file.endswith('.m4a'):
+        audio = AudioSegment.from_file(audio_file, format="mp4")
     else:
-        # Multiple segments - merge them
-        segment_groups = group_verses_by_segment(verses)
-        return merge_and_serve_segments(segment_groups, start_verse, end_verse, book, chapter)
+        audio = AudioSegment.from_mp3(audio_file)
+
+    range_segment = audio[first_verse.start_ms:last_verse.end_ms]
+    buffer = io.BytesIO()
+    range_segment.export(buffer, format="mp4", codec="aac")
+    buffer.seek(0)
+
+    return StreamingResponse(
+        io.BytesIO(buffer.getvalue()),
+        media_type="audio/x-m4a",
+        headers={
+            "Content-Disposition": f"inline; filename={book}_{chapter}_{start_verse}-{end_verse}.m4a"
+        }
+    )
 
 
 @app.get("/api/chapters/{version}/{book}/{chapter}/verses")

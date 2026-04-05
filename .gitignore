@@ -38,6 +38,7 @@ Thumbs.db
 
 # Database
 *.db
+*.db.bak
 *.sqlite
 *.sqlite3
 data/**/*.db
