@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = ""
 
+    # Authentication
+    firebase_project_id: str = ""
+    api_secret_key: str = ""
+
     # Bible Configuration
     bible_version: str = "kjv"  # Bible translation version
     bible_db_path: str = "./data"  # Base path for Bible databases

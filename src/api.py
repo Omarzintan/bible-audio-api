@@ -7,6 +7,7 @@ from sqlalchemy.orm import sessionmaker, Session
 from pydub import AudioSegment
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi import FastAPI, HTTPException, Response, Path, Depends
+from src.auth import require_auth
 import io
 import os
 import sys
@@ -47,7 +48,8 @@ async def get_verse_info_range_with_version(
     chapter: int,
     verse_range: str,
     include_words: bool = False,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _: None = Depends(require_auth)
 ):
     """
     Get verse information with optional word-level timestamps for specific Bible version.
@@ -83,7 +85,8 @@ async def get_verse_info_range(
     chapter: int,
     verse_range: str,
     include_words: bool = False,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _: None = Depends(require_auth)
 ):
     """
     Get verse information with optional word-level timestamps (default KJV version).
@@ -354,7 +357,8 @@ async def get_verse_stream_with_version(
     book: str,
     chapter: int,
     verse_range: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _: None = Depends(require_auth)
 ):
     """
     Return audio URL(s) and timing info for client-side streaming for specific Bible version.
@@ -384,7 +388,8 @@ async def get_verse_stream(
     book: str,
     chapter: int,
     verse_range: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _: None = Depends(require_auth)
 ):
     """
     Return audio URL(s) and timing info for client-side streaming (default KJV version).

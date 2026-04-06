@@ -1,5 +1,6 @@
 from flask import Flask, jsonify, send_file, Response, request
 from pydub import AudioSegment
+from auth import require_auth
 import sqlite3
 import io
 import os
@@ -10,6 +11,12 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.audio_synthesis import AudioSynthesis
 from src.config import settings
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 
 app = Flask(__name__)
 
@@ -183,11 +190,13 @@ def get_verse_audio_impl(version, book, chapter, verse_range):
 
 
 @app.route('/api/verses/<version>/<book>/<chapter>/<verse_range>/info')
+@require_auth
 def get_verse_info_with_version(version, book, chapter, verse_range):
     return get_verse_info_impl(version, book, chapter, verse_range)
 
 
 @app.route('/api/verses/<book>/<chapter>/<verse_range>/info')
+@require_auth
 def get_verse_info(book, chapter, verse_range):
     return get_verse_info_impl("kjv", book, chapter, verse_range)
 
@@ -205,11 +214,13 @@ def serve_audio_file(file_path):
 
 
 @app.route('/api/verses/<version>/<book>/<chapter>/<verse_range>/stream')
+@require_auth
 def get_verse_stream_with_version(version, book, chapter, verse_range):
     return get_verse_stream_impl(version, book, chapter, verse_range)
 
 
 @app.route('/api/verses/<book>/<chapter>/<verse_range>/stream')
+@require_auth
 def get_verse_stream(book, chapter, verse_range):
     return get_verse_stream_impl("kjv", book, chapter, verse_range)
 
