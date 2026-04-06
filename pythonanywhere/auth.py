@@ -16,6 +16,8 @@ from functools import wraps
 
 import jwt
 import requests
+import logging
+from cryptography.x509 import load_pem_x509_certificate
 from flask import request, jsonify
 
 GOOGLE_CERTS_URL = (
@@ -70,7 +72,8 @@ def verify_firebase_token(id_token: str) -> dict:
     if not kid or kid not in keys:
         raise jwt.InvalidTokenError("Unknown key ID in token header")
 
-    public_key = keys[kid]
+    cert = load_pem_x509_certificate(keys[kid].encode("utf-8"))
+    public_key = cert.public_key()
     return jwt.decode(
         id_token,
         public_key,
@@ -97,8 +100,9 @@ def require_auth(f):
             try:
                 verify_firebase_token(auth_header[7:])
                 return f(*args, **kwargs)
-            except Exception:
-                pass
+            except Exception as e:
+                logging.warning(
+                    f"Firebase token verification failed: {type(e).__name__}: {e}")
 
         return jsonify({"error": "Unauthorized"}), 401
 

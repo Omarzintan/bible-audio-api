@@ -15,6 +15,7 @@ import time
 
 import jwt
 import requests
+from cryptography.x509 import load_pem_x509_certificate
 from fastapi import Header, HTTPException
 from typing import Optional
 
@@ -69,7 +70,8 @@ def _verify_firebase_token(id_token: str) -> dict:
     if not kid or kid not in keys:
         raise jwt.InvalidTokenError("Unknown key ID in token header")
 
-    public_key = keys[kid]
+    cert = load_pem_x509_certificate(keys[kid].encode("utf-8"))
+    public_key = cert.public_key()
     return jwt.decode(
         id_token,
         public_key,
