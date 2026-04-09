@@ -67,7 +67,8 @@ class BibleIngestion:
                 "BibleIngestion must be used as context manager")
 
         verses = self.repo.get_verses(book_id, chapter_num)
-        verse_texts = [verse.text.strip() for verse in verses]
+        # We don't need parentheses in the text for audio generation and alignment.
+        verse_texts = [verse.text.strip().replace("(", "").replace(")", "") for verse in verses]
 
         return {
             "book_id": book_id,

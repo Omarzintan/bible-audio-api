@@ -53,3 +53,4 @@ data/**/*.db
 # Logs
 *.log
 *.json
+final_bible_audit_report.txt
