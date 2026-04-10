@@ -119,15 +119,3 @@ class BibleIngestion:
             }
             for verse in results
         ]
-
-# Example usage for pilot
-
-
-def load_john_chapter_1(xml_file_path: str) -> Tuple[Dict, List[str]]:
-    """Convenience function for pilot: Load John Chapter 1."""
-    with BibleIngestion(xml_file_path) as ingestion:
-        # John book ID is typically "jhn" in most Bible formats (lowercase)
-        metadata = ingestion.get_chapter_metadata("jhn", 1)
-        verses = metadata["verses"]
-
-        return metadata, verses
