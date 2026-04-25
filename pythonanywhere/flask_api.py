@@ -1,6 +1,7 @@
 from flask import Flask, jsonify, send_file, Response, request
 from pydub import AudioSegment
 from auth import require_auth
+from journeys import get_all_journeys, get_journey_metadata, get_journey_day
 import sqlite3
 import io
 import os
@@ -9,8 +10,8 @@ import sys
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.config import settings
 from src.audio_synthesis import AudioSynthesis
+from src.config import settings
 
 try:
     from dotenv import load_dotenv
@@ -479,6 +480,33 @@ def get_schedule_day(commitment, day):
     if day < 1 or day > total_days:
         return jsonify({"error": f"Day {day} out of range (1-{total_days})"}), 404
     return jsonify(plan["schedule"][day - 1])
+
+
+@app.route('/api/v1/journeys')
+@require_auth
+def list_journeys():
+    return jsonify(get_all_journeys())
+
+
+@app.route('/api/v1/journeys/<journey_id>/metadata')
+@require_auth
+def journey_metadata(journey_id):
+    data = get_journey_metadata(journey_id)
+    if data is None:
+        return jsonify({"error": f"Journey '{journey_id}' not found"}), 404
+    return jsonify(data)
+
+
+@app.route('/api/v1/journeys/<journey_id>/day/<int:day>')
+@require_auth
+def journey_day(journey_id, day):
+    data = get_journey_day(journey_id, day)
+    if data is None:
+        journey = get_journey_metadata(journey_id)
+        if journey is None:
+            return jsonify({"error": f"Journey '{journey_id}' not found"}), 404
+        return jsonify({"error": f"Day {day} out of range (1–{journey['total_days']})"}), 404
+    return jsonify(data)
 
 
 @app.route('/api/v1/chapters')
