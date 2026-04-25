@@ -9,8 +9,8 @@ import sys
 
 # Add parent directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.audio_synthesis import AudioSynthesis
 from src.config import settings
+from src.audio_synthesis import AudioSynthesis
 
 try:
     from dotenv import load_dotenv
@@ -427,6 +427,86 @@ def get_chapter_audio_impl(version, book, chapter):
         as_attachment=False,
         download_name=filename
     )
+
+
+PLAN_DIR = os.path.dirname(os.path.abspath(__file__))
+VALID_COMMITMENTS = {"commuter", "deep_dive", "sprint"}
+
+_plan_cache = {}
+
+
+def _load_plan(commitment):
+    if commitment not in _plan_cache:
+        path = os.path.join(PLAN_DIR, f"bible_plan_{commitment}.json")
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            _plan_cache[commitment] = json.load(f)
+    return _plan_cache[commitment]
+
+
+@app.route('/api/v1/schedule/<commitment>')
+@require_auth
+def get_schedule(commitment):
+    if commitment not in VALID_COMMITMENTS:
+        return jsonify({"error": f"Unknown commitment. Choose from: {sorted(VALID_COMMITMENTS)}"}), 400
+    plan = _load_plan(commitment)
+    if plan is None:
+        return jsonify({"error": f"Plan file for '{commitment}' not found on server"}), 404
+    return jsonify(plan)
+
+
+@app.route('/api/v1/schedule/<commitment>/metadata')
+@require_auth
+def get_schedule_metadata(commitment):
+    if commitment not in VALID_COMMITMENTS:
+        return jsonify({"error": f"Unknown commitment. Choose from: {sorted(VALID_COMMITMENTS)}"}), 400
+    plan = _load_plan(commitment)
+    if plan is None:
+        return jsonify({"error": f"Plan file for '{commitment}' not found on server"}), 404
+    return jsonify(plan["metadata"])
+
+
+@app.route('/api/v1/schedule/<commitment>/<int:day>')
+@require_auth
+def get_schedule_day(commitment, day):
+    if commitment not in VALID_COMMITMENTS:
+        return jsonify({"error": f"Unknown commitment. Choose from: {sorted(VALID_COMMITMENTS)}"}), 400
+    plan = _load_plan(commitment)
+    if plan is None:
+        return jsonify({"error": f"Plan file for '{commitment}' not found on server"}), 404
+    total_days = plan["metadata"]["total_days"]
+    if day < 1 or day > total_days:
+        return jsonify({"error": f"Day {day} out of range (1-{total_days})"}), 404
+    return jsonify(plan["schedule"][day - 1])
+
+
+@app.route('/api/v1/chapters')
+@require_auth
+def get_all_chapter_durations():
+    """Return a flat list of {book, chapter, duration_s} for all chapters in a version."""
+    version = request.args.get('version', 'kjv')
+    conn = get_db_connection(version)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT book, chapter,
+                   ROUND((MAX(end_ms) - MIN(start_ms)) / 1000.0, 2) AS duration_s
+            FROM (
+                SELECT
+                    substr(verse_ref, 1, instr(verse_ref, '.') - 1) AS book,
+                    CAST(substr(verse_ref, instr(verse_ref, '.') + 1,
+                        instr(substr(verse_ref, instr(verse_ref, '.') + 1), '.') - 1)
+                    AS INTEGER) AS chapter,
+                    start_ms, end_ms
+                FROM verse_timestamps
+            ) t
+            GROUP BY book, chapter
+        """)
+        rows = cursor.fetchall()
+        return jsonify([{"book": r["book"], "chapter": r["chapter"], "duration_s": r["duration_s"]} for r in rows])
+    finally:
+        conn.close()
 
 
 if __name__ == '__main__':
