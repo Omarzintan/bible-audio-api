@@ -390,7 +390,7 @@ class AudioSynthesis:
         # Find verse boundaries using word-to-text matching
         verse_timestamps = []
         word_timestamps = []
-        current_word_index = 0
+        search_from = 0
 
         for i, verse in enumerate(verses):
             # Calculate actual verse number based on segment start verse
@@ -398,8 +398,8 @@ class AudioSynthesis:
             verse_ref = f"{book_id}.{chapter_num}.{actual_verse_num}"
             normalized_verse = normalized_verses[i]  # Use normalized version
 
-            # Find this verse in the spoken text
-            verse_start_pos = spoken_text.find(normalized_verse)
+            # Find this verse in the spoken text, starting after the previous match
+            verse_start_pos = spoken_text.find(normalized_verse, search_from)
             if verse_start_pos == -1:
                 print(f"⚠️ Could not find verse {verse_ref} in spoken text")
                 print(f"   Looking for: '{normalized_verse}'")
@@ -408,6 +408,7 @@ class AudioSynthesis:
                 continue
 
             verse_end_pos = verse_start_pos + len(normalized_verse)
+            search_from = verse_end_pos  # advance cursor past this match
 
             # Find which words correspond to this verse
             verse_start_ms = None
