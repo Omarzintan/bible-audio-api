@@ -10,6 +10,7 @@ import re
 from typing import Dict, List, Optional
 
 from src.audio_synthesis import AudioSynthesis
+from src.tts.base import TTSBackend
 from src.tricycle_progress import ProgressTracker
 from src.config import settings
 from src.bible_ingestion import BibleIngestion
@@ -21,10 +22,13 @@ logger = logging.getLogger(__name__)
 class TricycleProcessor:
     """🚲 Enhanced batch processor for Bible Chapters"""
 
-    def __init__(self, config: Dict):
+    def __init__(self, config: Dict, tts_backend: TTSBackend = None):
         self.config = config
+        self.audio_version = config.get(
+            'bible_version', settings.bible_version)
         self.progress = ProgressTracker(len(config["chapters"]), config)
-        self.synthesis = AudioSynthesis()
+        self.synthesis = AudioSynthesis(
+            tts_backend=tts_backend, version=self.audio_version)
 
     async def check_existing_chapters(self) -> List[int]:
         """Check which chapters are already processed (complete verse coverage)"""
@@ -105,7 +109,7 @@ class TricycleProcessor:
         except Exception as e:
             print(f"❌ Error loading Bible text from database: {e}")
             print(
-                f"💡 Try placing Bible database at: {settings.get_bible_db_path()}")
+                f"💡 Try placing Bible database at: {settings.get_bible_db_path(self.config.get('bible_version', settings.bible_version))}")
             return
 
         # Check existing chapters if skip_existing is enabled
@@ -129,9 +133,9 @@ class TricycleProcessor:
 
         # 🚀 Choose processing method
         if self.config["parallel_processing"]:
-            await self._process_chapters_parallel(book_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
+            await self._process_chapters_parallel(book_id, chapters_to_process, self.audio_version)
         else:
-            await self._process_chapters_sequential(book_id, chapters_to_process, self.config.get('bible_version', settings.bible_version))
+            await self._process_chapters_sequential(book_id, chapters_to_process, self.audio_version)
 
         # Print final summary
         self.progress.print_final_summary()
@@ -252,10 +256,9 @@ class TricycleProcessor:
                     logger.info(
                         f"Generating new audio for chapter {chapter}")
                     self.progress.update_chapter_progress(
-                        chapter, "synthesizing", "Calling ElevenLabs API...")
+                        chapter, "synthesizing", "Generating audio...")
 
-                    # Synthesize chapter with alignment
-                    result = await self.synthesis.synthesize_chapter(book_id, chapter, verses)
+                    result = await self.synthesis.generate_chapter_audio_async(book_id, chapter, verses)
 
                 # Step 2: Get forced alignment (this was missing!)
                 self.progress.update_chapter_progress(
@@ -276,7 +279,7 @@ class TricycleProcessor:
                                 f"✅ Got forced alignment for chapter {chapter}: {len(alignment_data['words'])} words")
 
                             # Create aligned timestamps from forced alignment
-                            timestamps_data = self.synthesis.create_aligned_timestamps_from_forced_alignment(
+                            timestamps_data = self.synthesis.map_alignment_to_timestamps(
                                 book_id, chapter, verses, result['audio_path'], alignment_data)
 
                             # Save timestamps to database
@@ -320,7 +323,7 @@ class TricycleProcessor:
                                 segment_losses.append(segment_loss)
 
                                 # Create aligned timestamps for this segment
-                                segment_timestamps = self.synthesis.create_aligned_timestamps_from_forced_alignment(
+                                segment_timestamps = self.synthesis.map_alignment_to_timestamps(
                                     book_id, chapter, segment['verses'], segment['audio_path'], segment_alignment,
                                     segment['segment_num'], segment['start_verse'], segment['end_verse'])
 

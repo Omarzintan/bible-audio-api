@@ -328,9 +328,9 @@ class TestTricycleProcessor:
                 error), f"Should not be retryable: {error}"
 
     @patch('src.tricycle_processor.BibleIngestion')
-    @patch.object(AudioSynthesis, 'synthesize_chapter')
+    @patch.object(AudioSynthesis, 'generate_chapter_audio_async')
     @patch.object(AudioSynthesis, 'get_forced_alignment')
-    @patch.object(AudioSynthesis, 'create_aligned_timestamps_from_forced_alignment')
+    @patch.object(AudioSynthesis, 'map_alignment_to_timestamps')
     @patch.object(AudioSynthesis, 'save_timestamps_to_database')
     @patch('os.path.exists')
     def test_process_chapter_success(self, mock_exists, mock_save, mock_create, mock_alignment,
@@ -416,9 +416,9 @@ class TestIntegration:
 
         # Mock all external dependencies
         with patch('src.tricycle_processor.BibleIngestion') as mock_ingestion:
-            with patch.object(AudioSynthesis, 'synthesize_chapter') as mock_synthesize:
+            with patch.object(AudioSynthesis, 'generate_chapter_audio_async') as mock_synthesize:
                 with patch.object(AudioSynthesis, 'get_forced_alignment') as mock_alignment:
-                    with patch.object(AudioSynthesis, 'create_aligned_timestamps_from_forced_alignment') as mock_create:
+                    with patch.object(AudioSynthesis, 'map_alignment_to_timestamps') as mock_create:
                         with patch.object(AudioSynthesis, 'save_timestamps_to_database') as mock_save:
                             with patch('os.path.exists') as mock_exists:
                                 # Mock audio file doesn't exist

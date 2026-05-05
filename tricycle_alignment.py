@@ -9,6 +9,7 @@ import logging
 from typing import Dict, List
 
 from src.tricycle_processor import TricycleProcessor
+from src.tts.base import TTSBackend
 from src.config import settings
 
 # 📝 Step 5: Add logging configuration
@@ -47,15 +48,35 @@ DEFAULT_CONFIG = {
 }
 
 
+def _build_tts_backend(config: Dict) -> TTSBackend:
+    """Instantiate the correct TTS backend from config."""
+    backend_name = config.get("tts_backend", "elevenlabs")
+
+    if backend_name == "kokoro":
+        from src.tts.kokoro import KokoroTTS
+        return KokoroTTS(
+            voice=config.get("kokoro_voice", "bm_george"),
+            speed=config.get("kokoro_speed", 0.85),
+            lang=config.get("kokoro_lang", "en-us"),
+            trim=config.get("kokoro_trim", False),
+        )
+
+    from src.tts.elevenlabs import ElevenLabsTTS
+    return ElevenLabsTTS(
+        voice_id=config.get(
+            "elevenlabs_voice_id") or settings.elevenlabs_voice_id
+    )
+
+
 async def run_tricycle_with_config(config: Dict):
     """Run tricycle processing with custom configuration"""
     logger.info("=== TRICYCLE ALIGNMENT STARTING ===")
     logger.info(f"Configuration: {config}")
-    logger.info(
-        f"ElevenLabs API Key: {'***' + settings.elevenlabs_api_key[-4:] if settings.elevenlabs_api_key else 'None'}")
 
-    # Create and run processor
-    processor = TricycleProcessor(config)
+    tts_backend = _build_tts_backend(config)
+    logger.info(f"TTS backend: {type(tts_backend).__name__}")
+
+    processor = TricycleProcessor(config, tts_backend=tts_backend)
     await processor.run_batch_processing()
 
 

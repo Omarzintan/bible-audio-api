@@ -107,7 +107,11 @@ def run_batch_with_tracking(config: Dict) -> str:
     print(f"📚 Book: {config['book']}")
     print(f"📖 Chapters: {config['chapters']}")
     print(f"📖 Version: {config.get('bible_version', 'kjv')}")
-    print(f"🎤 Voice: {config.get('elevenlabs_voice_id', 'default')}")
+    backend = config.get('tts_backend', 'elevenlabs')
+    if backend == 'kokoro':
+        print(f"�️  TTS: Kokoro ({config.get('kokoro_voice', 'bm_george')} @ {config.get('kokoro_speed', 0.85)}x)")
+    else:
+        print(f"�🎤 TTS: ElevenLabs (voice: {config.get('elevenlabs_voice_id', 'default')})") 
 
     try:
         # Run the processing and capture results
@@ -286,8 +290,19 @@ Examples:
     parser.add_argument('--skip-existing', action='store_true',
                         help='Skip already processed chapters')
 
-    # Voice settings
+    # TTS backend
+    parser.add_argument('--tts-backend', type=str, default='elevenlabs',
+                        choices=['elevenlabs', 'kokoro'],
+                        help='TTS backend to use (default: elevenlabs)')
+
+    # ElevenLabs settings
     parser.add_argument('--voice-id', type=str, help='ElevenLabs voice ID')
+
+    # Kokoro settings
+    parser.add_argument('--kokoro-voice', type=str, default='bm_george',
+                        help='Kokoro voice name (default: bm_george)')
+    parser.add_argument('--kokoro-speed', type=float, default=0.85,
+                        help='Kokoro speaking speed (default: 0.85)')
 
     # Management commands
     parser.add_argument('--summary', type=str, help='Show summary of run ID')
@@ -338,9 +353,13 @@ Examples:
         'skip_existing': args.skip_existing,
     }
 
-    # Add voice settings if provided
+    # Add TTS backend settings
+    config['tts_backend'] = args.tts_backend
     if args.voice_id:
         config['elevenlabs_voice_id'] = args.voice_id
+    if args.tts_backend == 'kokoro':
+        config['kokoro_voice'] = args.kokoro_voice
+        config['kokoro_speed'] = args.kokoro_speed
 
     # Dry run mode
     if args.dry_run:
