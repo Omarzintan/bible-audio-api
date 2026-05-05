@@ -46,6 +46,7 @@ data/**/*.db
 # Audio files (keep examples)
 *.mp3
 *.m4a
+*.wav
 
 # Environment variables
 .env
@@ -54,3 +55,6 @@ data/**/*.db
 *.log
 *.json
 final_bible_audit_report.txt
+
+*.onnx
+*.bin

@@ -259,6 +259,9 @@ class AudioSynthesis:
             if audio_path.endswith('.m4a'):
                 mime_type = "audio/mp4"
                 filename = "audio.m4a"
+            elif audio_path.endswith('.wav'):
+                mime_type = "audio/wav"
+                filename = "audio.wav"
             else:
                 mime_type = "audio/mpeg"
                 filename = "audio.mp3"
