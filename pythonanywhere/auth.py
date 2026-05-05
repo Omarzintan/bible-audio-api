@@ -6,8 +6,9 @@ Supports two mechanisms (tried in order):
   2. Authorization: Bearer <firebase_id_token>  — for app users
 
 Required environment variables:
-  FIREBASE_PROJECT_ID  — your Firebase project ID
-  API_SECRET_KEY       — secret key for X-API-Key header auth
+  FIREBASE_PROJECT_ID    — Firebase project ID for app 1
+  FIREBASE_PROJECT_ID_2  — Firebase project ID for app 2 (optional)
+  API_SECRET_KEY         — secret key for X-API-Key header auth
 """
 
 import os
@@ -29,8 +30,14 @@ _key_cache: dict = {}
 _key_cache_expiry: float = 0.0
 
 
-def _firebase_project_id() -> str:
-    return os.environ.get("FIREBASE_PROJECT_ID", "")
+def _firebase_project_ids() -> list:
+    """Return all configured Firebase project IDs."""
+    ids = []
+    for key in ("FIREBASE_PROJECT_ID", "FIREBASE_PROJECT_ID_2"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            ids.append(val)
+    return ids
 
 
 def _api_secret_key() -> str:
@@ -61,10 +68,11 @@ def _get_google_public_keys() -> dict:
 
 
 def verify_firebase_token(id_token: str) -> dict:
-    """Verify a Firebase ID token. Returns the decoded payload or raises on failure."""
-    project_id = _firebase_project_id()
-    if not project_id:
-        raise ValueError("FIREBASE_PROJECT_ID environment variable is not set")
+    """Verify a Firebase ID token against any configured project. Returns decoded payload."""
+    project_ids = _firebase_project_ids()
+    if not project_ids:
+        raise ValueError(
+            "No Firebase project IDs configured (set FIREBASE_PROJECT_ID and/or FIREBASE_PROJECT_ID_2)")
 
     keys = _get_google_public_keys()
     header = jwt.get_unverified_header(id_token)
@@ -74,13 +82,21 @@ def verify_firebase_token(id_token: str) -> dict:
 
     cert = load_pem_x509_certificate(keys[kid].encode("utf-8"))
     public_key = cert.public_key()
-    return jwt.decode(
-        id_token,
-        public_key,
-        algorithms=["RS256"],
-        audience=project_id,
-        issuer=f"https://securetoken.google.com/{project_id}",
-    )
+
+    last_error = None
+    for project_id in project_ids:
+        try:
+            return jwt.decode(
+                id_token,
+                public_key,
+                algorithms=["RS256"],
+                audience=project_id,
+                issuer=f"https://securetoken.google.com/{project_id}",
+            )
+        except jwt.InvalidTokenError as e:
+            last_error = e
+
+    raise last_error
 
 
 def require_auth(f):

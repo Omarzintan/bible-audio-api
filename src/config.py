@@ -16,6 +16,7 @@ class Settings(BaseSettings):
 
     # Authentication
     firebase_project_id: str = ""
+    firebase_project_id_2: str = ""
     api_secret_key: str = ""
 
     # Bible Configuration
