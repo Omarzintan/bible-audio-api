@@ -139,7 +139,7 @@ class AudioSynthesis:
         """Map forced alignment data to verse/word timestamps. Delegates to forced_alignment module."""
 
         relative_audio_path = self.get_audio_path(
-            book_id, chapter_num, "m4a", None, segment_num, start_verse, end_verse)
+            book_id, chapter_num, "m4a", self.version, segment_num, start_verse, end_verse)
 
         if not alignment_data or "words" not in alignment_data:
             print("⚠️ No alignment data available, using dummy timestamps")
@@ -157,8 +157,8 @@ class AudioSynthesis:
     def save_timestamps_to_database(self, timestamps_data: dict):
         """Save both verse and word timestamps to database using SQLAlchemy"""
 
-        # Initialize database - use structured path
-        engine = init_database()
+        # Initialize database - use version-specific path
+        engine = init_database(self.version)
         session = get_session(engine)
 
         try:

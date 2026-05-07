@@ -38,7 +38,7 @@ class TricycleProcessor:
             print("🔍 Checking for existing chapters...")
             from src.database import init_database, get_session, VerseTimestamp
 
-            engine = init_database()  # Will use structured path by default
+            engine = init_database(self.audio_version)
             session = get_session(engine)
 
             try:
