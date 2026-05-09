@@ -53,12 +53,15 @@ def _build_tts_backend(config: Dict) -> TTSBackend:
     backend_name = config.get("tts_backend", "elevenlabs")
 
     if backend_name == "kokoro":
-        from src.tts.kokoro import KokoroTTS
+        from src.tts.kokoro import KokoroTTS, DEFAULT_MODEL_PATH, DEFAULT_VOICES_PATH
         return KokoroTTS(
             voice=config.get("kokoro_voice", "bm_george"),
             speed=config.get("kokoro_speed", 0.85),
             lang=config.get("kokoro_lang", "en-us"),
             trim=config.get("kokoro_trim", False),
+            model_path=config.get("kokoro_model_path", DEFAULT_MODEL_PATH),
+            voices_path=config.get("kokoro_voices_path", DEFAULT_VOICES_PATH),
+            keep_wav=config.get("kokoro_keep_wav", False),
         )
 
     from src.tts.elevenlabs import ElevenLabsTTS

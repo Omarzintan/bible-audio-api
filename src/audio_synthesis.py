@@ -25,9 +25,10 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 class AudioSynthesis:
     """🔊 Audio synthesis orchestrator — TTS backend is swappable."""
 
-    def __init__(self, tts_backend: TTSBackend = None, version: str = None):
+    def __init__(self, tts_backend: TTSBackend = None, version: str = None, alignment_only: bool = False):
         self.tts = tts_backend or ElevenLabsTTS()
         self.version = version or settings.bible_version
+        self.alignment_only = alignment_only
 
     def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None,
                        segment_num: int = None, start_verse: int = None, end_verse: int = None) -> str:
@@ -56,13 +57,41 @@ class AudioSynthesis:
         else:
             print(f"🎤 Starting synthesis for {book_id} chapter {chapter_num}")
 
-        # Check if audio already exists
+        # Check if audio already exists (MP3 = ElevenLabs path, M4A = Kokoro path)
         audio_path = self.get_full_audio_path(
             book_id, chapter_num, "mp3", segment_num, start_verse, end_verse)
+        m4a_path = self.get_full_audio_path(
+            book_id, chapter_num, "m4a", segment_num, start_verse, end_verse)
 
-        if os.path.exists(audio_path):
-            m4a_path = self.get_full_audio_path(
-                book_id, chapter_num, "m4a", segment_num, start_verse, end_verse)
+        if self.alignment_only:
+            if os.path.exists(m4a_path):
+                print(
+                    f"🔗 Alignment-only: using existing M4A for {book_id} chapter {chapter_num}")
+                audio_path = m4a_path
+            elif os.path.exists(audio_path):
+                print(
+                    f"🔗 Alignment-only: using existing MP3 for {book_id} chapter {chapter_num}")
+            else:
+                raise FileNotFoundError(
+                    f"Alignment-only mode requires existing audio but none found for {book_id} chapter {chapter_num}. "
+                    f"Expected: {m4a_path}")
+            return {
+                "book_id": book_id,
+                "chapter_num": chapter_num,
+                "verse_count": len(verses),
+                "audio_path": audio_path,
+                "segments": 1,
+                "segment_info": [{
+                    "segment_num": segment_num or 1,
+                    "start_verse": start_verse or 1,
+                    "end_verse": end_verse or len(verses),
+                    "audio_path": audio_path,
+                    "verses": verses,
+                }]
+            }
+
+        if not self.alignment_only and (os.path.exists(audio_path) or os.path.exists(m4a_path)):
+            audio_path = audio_path if os.path.exists(audio_path) else m4a_path
             print(
                 f"✅ Audio already exists for {book_id} chapter {chapter_num}, skipping synthesis")
 
@@ -142,8 +171,8 @@ class AudioSynthesis:
             book_id, chapter_num, "m4a", self.version, segment_num, start_verse, end_verse)
 
         if not alignment_data or "words" not in alignment_data:
-            print("⚠️ No alignment data available, using dummy timestamps")
-            return self._create_dummy_timestamps(book_id, chapter_num, verses, audio_file)
+            print("⚠️ No alignment data available, skipping timestamps")
+            return {"verse_timestamps": [], "word_timestamps": []}
 
         return fa.create_verse_timestamps(
             alignment_data=alignment_data,

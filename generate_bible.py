@@ -108,6 +108,10 @@ def main():
     parser.add_argument("--voice-id", type=str, help="ElevenLabs voice ID")
     parser.add_argument("--kokoro-voice", type=str, default="bm_george")
     parser.add_argument("--kokoro-speed", type=float, default=0.85)
+    parser.add_argument("--kokoro-keep-wav", action="store_true",
+                        help="Keep WAV files after M4A conversion (default: delete)")
+    parser.add_argument("--alignment-only", action="store_true",
+                        help="Skip TTS generation, run alignment on existing audio files only")
 
     # Behaviour
     parser.add_argument("--skip-existing", action="store_true",
@@ -155,6 +159,8 @@ def main():
     if args.tts_backend == "kokoro":
         base_config["kokoro_voice"] = args.kokoro_voice
         base_config["kokoro_speed"] = args.kokoro_speed
+        base_config["kokoro_keep_wav"] = args.kokoro_keep_wav
+    base_config["alignment_only"] = args.alignment_only
     if args.voice_id:
         base_config["elevenlabs_voice_id"] = args.voice_id
 

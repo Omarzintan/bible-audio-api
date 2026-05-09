@@ -22,7 +22,10 @@ class Settings(BaseSettings):
     # Bible Configuration
     bible_version: str = "kjv"  # Bible translation version
     bible_db_path: str = "./data"  # Base path for Bible databases
+    # Override via env var in remote environments
     audio_storage_path: str = "./audio"
+    # Override via env var in remote environments
+    base_data_path: str = "./data"
     max_concurrent_requests: int = 5
     whisper_model_size: str = "base"
     wer_threshold: float = 0.05
@@ -35,17 +38,17 @@ class Settings(BaseSettings):
         """Get path to Bible text database for specific version"""
         if version is None:
             version = self.bible_version
-        return f"{self.bible_db_path}/{version}/bible.db"
+        return f"{self.base_data_path}/{version}/bible.db"
 
     def get_database_path(self, version: str = None) -> str:
         """Generate structured database path based on version and voice alias"""
         if version is None:
             version = self.bible_version
         voice_alias = self.get_voice_alias()
-        return f"sqlite:///./data/{version}/{voice_alias}/audio_timestamps.db"
+        return f"sqlite:///{self.base_data_path}/{version}/{voice_alias}/audio_timestamps.db"
 
     def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None) -> str:
-        """Generate structured audio file path"""
+        """Generate structured audio file path (relative to base_audio_path)"""
         if version is None:
             version = self.bible_version
         voice_alias = self.get_voice_alias()

@@ -109,9 +109,11 @@ def run_batch_with_tracking(config: Dict) -> str:
     print(f"📖 Version: {config.get('bible_version', 'kjv')}")
     backend = config.get('tts_backend', 'elevenlabs')
     if backend == 'kokoro':
-        print(f"�️  TTS: Kokoro ({config.get('kokoro_voice', 'bm_george')} @ {config.get('kokoro_speed', 0.85)}x)")
+        print(
+            f"�️  TTS: Kokoro ({config.get('kokoro_voice', 'bm_george')} @ {config.get('kokoro_speed', 0.85)}x)")
     else:
-        print(f"�🎤 TTS: ElevenLabs (voice: {config.get('elevenlabs_voice_id', 'default')})") 
+        print(
+            f"�🎤 TTS: ElevenLabs (voice: {config.get('elevenlabs_voice_id', 'default')})")
 
     try:
         # Run the processing and capture results
@@ -303,6 +305,10 @@ Examples:
                         help='Kokoro voice name (default: bm_george)')
     parser.add_argument('--kokoro-speed', type=float, default=0.85,
                         help='Kokoro speaking speed (default: 0.85)')
+    parser.add_argument('--kokoro-keep-wav', action='store_true',
+                        help='Keep WAV files after M4A conversion (default: delete)')
+    parser.add_argument('--alignment-only', action='store_true',
+                        help='Skip TTS generation, run alignment on existing audio files only')
 
     # Management commands
     parser.add_argument('--summary', type=str, help='Show summary of run ID')
@@ -360,6 +366,8 @@ Examples:
     if args.tts_backend == 'kokoro':
         config['kokoro_voice'] = args.kokoro_voice
         config['kokoro_speed'] = args.kokoro_speed
+        config['kokoro_keep_wav'] = args.kokoro_keep_wav
+    config['alignment_only'] = args.alignment_only
 
     # Dry run mode
     if args.dry_run:
