@@ -1,3 +1,4 @@
+import argparse
 import requests
 import time
 import os
@@ -8,24 +9,6 @@ from dotenv import load_dotenv
 from src.books import get_verse_counts
 
 load_dotenv()  # This loads the variables from .env into os.environ
-
-# 1. Configuration
-# We use placeholders {} to inject variables into the URL string
-URL_TEMPLATE = "https://zintan.pythonanywhere.com/api/verses/kjv/{book}/{chapter}/1-{num_verses}/info?include_words=true"
-# Pulling the secret key from the environment
-# Make sure you've set this on your system/server as API_SECRET_KEY
-API_KEY = os.environ.get("API_SECRET_KEY")
-
-if not API_KEY:
-    print("⚠️  Warning: API_SECRET_KEY not found in environment variables.")
-
-HEADERS = {
-    "X-API-KEY": API_KEY,
-    "Content-Type": "application/json"
-}
-
-# 2. Bible Map (Book ID -> List of verse counts per chapter)
-BIBLE_MAP = get_verse_counts("kjv")
 
 # --- 2. Multi-threaded Logic ---
 
@@ -97,19 +80,26 @@ def audit_worker(worker_id, book_chunk):
 # --- 3. Orchestration ---
 
 
-def run_stress_test():
+def run_stress_test(version: str, host: str, threads: int):
     API_KEY = os.environ.get("API_SECRET_KEY")
     if not API_KEY:
         print("❌ Error: Set API_SECRET_KEY environment variable first.")
         return
 
-    # Use 6 chunks as requested
-    chunks = list(chunk_dict(BIBLE_MAP, 6))
+    global URL_TEMPLATE, BIBLE_MAP, HEADERS
+    URL_TEMPLATE = f"{host}/api/verses/{version}/{{book}}/{{chapter}}/1-{{num_verses}}/info?include_words=true"
+    BIBLE_MAP = get_verse_counts(version)
+    HEADERS = {"X-API-KEY": API_KEY, "Content-Type": "application/json"}
 
-    print(f"🔥 Starting Stress Test: 6 Threads | ~11 Books Per Thread")
+    chunks = list(chunk_dict(BIBLE_MAP, threads))
+
+    print(
+        f"🔥 Starting Stress Test: {threads} Threads | ~{len(BIBLE_MAP) // threads} Books Per Thread")
+    print(f"   Version : {version}")
+    print(f"   Host    : {host}")
     start_time = time.time()
 
-    with ThreadPoolExecutor(max_workers=6) as executor:
+    with ThreadPoolExecutor(max_workers=threads) as executor:
         futures = [executor.submit(audit_worker, i, chunks[i])
                    for i in range(len(chunks))]
         temp_files = [f.result() for f in futures]
@@ -150,4 +140,12 @@ def run_stress_test():
 
 
 if __name__ == "__main__":
-    run_stress_test()
+    parser = argparse.ArgumentParser(description="Bible API audit tool")
+    parser.add_argument("--version", default="kjv",
+                        help="Bible version (default: kjv)")
+    parser.add_argument("--host", default="http://localhost:8000",
+                        help="API host (default: http://localhost:8000)")
+    parser.add_argument("--threads", type=int, default=6,
+                        help="Number of worker threads (default: 6)")
+    args = parser.parse_args()
+    run_stress_test(version=args.version, host=args.host, threads=args.threads)

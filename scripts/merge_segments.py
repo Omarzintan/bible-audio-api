@@ -16,38 +16,122 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 from collections import OrderedDict
 
 from pydub import AudioSegment
 
-AUDIO_DIR = "audio/m4a/kjv/default"
-DB_PATH = "data/kjv/default/audio_timestamps.db"
 PAUSE_MS = 650
 
+# Book/chapter entries to merge — use canonical book names (e.g. "psalms", "1kings").
+# Book IDs are resolved from books.BOOK_IDS based on the --version arg at runtime.
 CHAPTERS = [
-    {"prefix": "ps_119", "book": "ps", "chapter": 119},
-    {"prefix": "1kgs_8", "book": "1kgs", "chapter": 8},
+    {"book": "psalms", "chapter": 119},
+    {"book": "1kings", "chapter": 8},
+    {"book": "numbers", "chapter": 7},
+    {"book": "deuteronomy", "chapter": 28},
 ]
 
 
-def resolve_audio_path(file_path):
-    """Try file_path as-is, then with audio/ prefix, then by filename in AUDIO_DIR."""
+def get_paths(version: str):
+    sys.path.insert(0, ".")
+    from src.config import VOICE_ALIASES, Settings
+    s = Settings()
+    voice_alias = VOICE_ALIASES.get(
+        s.elevenlabs_voice_id, s.elevenlabs_voice_id)
+    parts = ["audio", "m4a", version] + ([voice_alias] if voice_alias else [])
+    audio_dir = os.path.join(*parts)
+    db_parts = ["data", version] + \
+        ([voice_alias] if voice_alias else []) + ["audio_timestamps.db"]
+    db_path = os.path.join(*db_parts)
+    return audio_dir, db_path
+
+
+def resolve_book_id(canonical: str, version: str) -> str:
+    from src.books import BOOK_IDS
+    id_map = BOOK_IDS.get(version, BOOK_IDS["kjv"])
+    book_id = id_map.get(canonical)
+    if not book_id:
+        print(
+            f"ERROR: Unknown canonical book name '{canonical}' for version '{version}'")
+        sys.exit(1)
+    return book_id
+
+
+def resolve_audio_path(file_path, audio_dir):
+    """Try file_path as-is, then with audio/ prefix, then by filename in audio_dir."""
     if os.path.exists(file_path):
         return file_path
     with_audio_prefix = os.path.join("audio", file_path)
     if os.path.exists(with_audio_prefix):
         return with_audio_prefix
-    by_name = os.path.join(AUDIO_DIR, os.path.basename(file_path))
+    by_name = os.path.join(audio_dir, os.path.basename(file_path))
     if os.path.exists(by_name):
         return by_name
     return None
 
 
-def process_chapter(prefix, book, chapter, dry_run):
+def find_segment_files(book, chapter, audio_dir):
+    """Scan audio_dir/{book}/ for segment files matching {book}_{chapter}_part*_v*.m4a, sorted by part number."""
+    book_dir = os.path.join(audio_dir, book)
+    if not os.path.isdir(book_dir):
+        return []
+    prefix = f"{book}_{chapter}_part"
+    files = [
+        os.path.join(book_dir, f)
+        for f in os.listdir(book_dir)
+        if f.startswith(prefix) and f.endswith(".m4a")
+    ]
+    # Sort by part number extracted from filename
+
+    def part_num(p):
+        m = re.search(r"_part(\d+)", os.path.basename(p))
+        return int(m.group(1)) if m else 0
+    return sorted(files, key=part_num)
+
+
+def process_chapter_audio_only(book, chapter, dry_run, audio_dir):
+    prefix = f"{book}_{chapter}"
+    print(
+        f"\n{'[DRY RUN] ' if dry_run else ''}[Audio only] {prefix} ({book} {chapter})")
+
+    segment_files = find_segment_files(book, chapter, audio_dir)
+    if not segment_files:
+        print(
+            f"  No segment files found in {os.path.join(audio_dir, book)}/ — skipping.")
+        return
+    if len(segment_files) == 1:
+        print(f"  Only one segment file found — nothing to merge.")
+        return
+
+    print(f"  Found {len(segment_files)} segment files:")
+    for f in segment_files:
+        print(f"    {f}")
+
+    merged_audio = AudioSegment.empty()
+    for i, path in enumerate(segment_files):
+        audio = AudioSegment.from_file(path, format="mp4")
+        if i < len(segment_files) - 1:
+            audio += AudioSegment.silent(duration=PAUSE_MS)
+        merged_audio += audio
+        print(f"  Added segment {i + 1}: {path} ({len(audio)} ms)")
+
+    book_dir = os.path.join(audio_dir, book)
+    merged_path = os.path.join(book_dir, f"{prefix}.m4a")
+    print(f"  Merged audio total duration: {len(merged_audio)} ms")
+    if not dry_run:
+        merged_audio.export(merged_path, format="mp4", codec="aac")
+        print(f"  Written: {merged_path}")
+    else:
+        print(f"  [DRY RUN] Would write: {merged_path}")
+
+
+def process_chapter(book, chapter, dry_run, audio_dir, db_path):
+    prefix = f"{book}_{chapter}"
     print(
         f"\n{'[DRY RUN] ' if dry_run else ''}Processing {prefix} ({book} {chapter})")
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
@@ -88,7 +172,7 @@ def process_chapter(prefix, book, chapter, dry_run):
     cumulative_offset = 0
 
     for i, (file_path, seg_verses) in enumerate(segments.items()):
-        resolved = resolve_audio_path(file_path)
+        resolved = resolve_audio_path(file_path, audio_dir)
         if resolved is None:
             print(f"  ERROR: Cannot find audio file: {file_path}")
             conn.close()
@@ -118,7 +202,8 @@ def process_chapter(prefix, book, chapter, dry_run):
             cumulative_offset += last_v["end_ms"] - seg_start_ms + PAUSE_MS
 
     # Put merged file in the same subdirectory as the segment files
-    first_segment_path = resolve_audio_path(list(segments.keys())[0])
+    first_segment_path = resolve_audio_path(
+        list(segments.keys())[0], audio_dir)
     segment_dir = os.path.dirname(first_segment_path)
     merged_path = os.path.join(segment_dir, f"{prefix}.m4a")
     print(f"  Merged audio total duration: {len(merged_audio)} ms")
@@ -179,23 +264,39 @@ def main():
         description="Merge multi-segment audio and update DB timestamps.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Preview without writing files or DB changes")
+    parser.add_argument("--version", default="kjv",
+                        help="Bible version (default: kjv)")
+    parser.add_argument("--audio-only", action="store_true",
+                        help="Merge audio files only — skip DB timestamp updates")
     args = parser.parse_args()
 
-    if not os.path.exists(DB_PATH):
-        print(f"ERROR: Database not found at {DB_PATH}")
+    audio_dir, db_path = get_paths(args.version)
+    print(f"Version  : {args.version}")
+    print(f"Audio dir: {audio_dir}")
+    if not args.audio_only:
+        print(f"DB path  : {db_path}")
+
+    if not os.path.isdir(audio_dir):
+        print(f"ERROR: Audio directory not found: {audio_dir}")
         return
 
-    if not os.path.isdir(AUDIO_DIR):
-        print(f"ERROR: Audio directory not found: {AUDIO_DIR}")
-        return
-
-    if not args.dry_run:
-        backup_path = DB_PATH + ".bak"
-        shutil.copy2(DB_PATH, backup_path)
-        print(f"Database backed up to: {backup_path}")
-
-    for ch in CHAPTERS:
-        process_chapter(ch["prefix"], ch["book"], ch["chapter"], args.dry_run)
+    if args.audio_only:
+        for ch in CHAPTERS:
+            book_id = resolve_book_id(ch["book"], args.version)
+            process_chapter_audio_only(
+                book_id, ch["chapter"], args.dry_run, audio_dir)
+    else:
+        if not os.path.exists(db_path):
+            print(f"ERROR: Database not found at {db_path}")
+            return
+        if not args.dry_run:
+            backup_path = db_path + ".bak"
+            shutil.copy2(db_path, backup_path)
+            print(f"Database backed up to: {backup_path}")
+        for ch in CHAPTERS:
+            book_id = resolve_book_id(ch["book"], args.version)
+            process_chapter(book_id, ch["chapter"],
+                            args.dry_run, audio_dir, db_path)
 
     print("\nDone.")
 

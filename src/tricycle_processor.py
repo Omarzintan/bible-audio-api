@@ -32,6 +32,24 @@ class TricycleProcessor:
             version=self.audio_version,
             alignment_only=config.get("alignment_only", False))
 
+    def _chapter_has_timestamps(self, book_id: str, chapter: int, expected_verse_count: int) -> bool:
+        """Return True if all verses for a chapter already have timestamps in the DB."""
+        try:
+            from src.database import init_database, get_session, VerseTimestamp
+            engine = init_database(self.audio_version)
+            session = get_session(engine)
+            try:
+                count = session.query(VerseTimestamp).filter(
+                    VerseTimestamp.verse_ref.like(f"{book_id}.{chapter}.%")
+                ).count()
+                return count >= expected_verse_count
+            finally:
+                session.close()
+        except Exception as e:
+            logger.warning(
+                f"Could not check DB timestamps for {book_id}.{chapter}: {e}")
+            return False
+
     async def check_existing_chapters(self) -> List[int]:
         """Check which chapters are already processed (complete verse coverage)"""
         processed = []
@@ -281,6 +299,13 @@ class TricycleProcessor:
                     result['verse_timestamps'] = []
                     result['word_timestamps'] = []
                     word_count = 0
+                    confidence_avg = 1.0
+                elif not self.config.get("force_realignment", False) and self._chapter_has_timestamps(book_id, chapter, len(verses)):
+                    logger.info(
+                        f"⏭️  Chapter {chapter}: timestamps already in DB, skipping alignment")
+                    result['verse_timestamps'] = []
+                    result['word_timestamps'] = []
+                    word_count = len(verses)
                     confidence_avg = 1.0
                 else:
                     self.progress.update_chapter_progress(

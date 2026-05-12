@@ -112,6 +112,8 @@ def main():
                         help="Keep WAV files after M4A conversion (default: delete)")
     parser.add_argument("--alignment-only", action="store_true",
                         help="Skip TTS generation, run alignment on existing audio files only")
+    parser.add_argument("--force-realignment", action="store_true",
+                        help="Re-run alignment even if timestamps already exist in the DB")
 
     # Behaviour
     parser.add_argument("--skip-existing", action="store_true",
@@ -153,7 +155,7 @@ def main():
         "tts_backend": args.tts_backend,
         "skip_existing": False,
         "regenerate_existing_audio": args.regenerate,
-        "parallel_processing": args.parallel,
+        "parallel_processing": args.parallel or args.max_concurrent > 1,
         "max_concurrent": args.max_concurrent,
     }
     if args.tts_backend == "kokoro":
@@ -161,6 +163,7 @@ def main():
         base_config["kokoro_speed"] = args.kokoro_speed
         base_config["kokoro_keep_wav"] = args.kokoro_keep_wav
     base_config["alignment_only"] = args.alignment_only
+    base_config["force_realignment"] = args.force_realignment
     if args.voice_id:
         base_config["elevenlabs_voice_id"] = args.voice_id
 

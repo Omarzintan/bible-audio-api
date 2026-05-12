@@ -309,6 +309,8 @@ Examples:
                         help='Keep WAV files after M4A conversion (default: delete)')
     parser.add_argument('--alignment-only', action='store_true',
                         help='Skip TTS generation, run alignment on existing audio files only')
+    parser.add_argument('--force-realignment', action='store_true',
+                        help='Re-run alignment even if timestamps already exist in the DB')
 
     # Management commands
     parser.add_argument('--summary', type=str, help='Show summary of run ID')
@@ -368,6 +370,7 @@ Examples:
         config['kokoro_speed'] = args.kokoro_speed
         config['kokoro_keep_wav'] = args.kokoro_keep_wav
     config['alignment_only'] = args.alignment_only
+    config['force_realignment'] = args.force_realignment
 
     # Dry run mode
     if args.dry_run:
