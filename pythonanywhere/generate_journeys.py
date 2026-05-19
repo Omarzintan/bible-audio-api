@@ -46,15 +46,15 @@ NT_BOOKS = [
 # night_books → chapters assigned to the evening session
 JOURNEY_CONFIGS = [
     # {
-        # "id": "whole_bible",
-        # "title": "The Whole Bible",
-        # "description": "Genesis to Revelation",
-        # "icon": "menu_book",
-        # "day_books": OT_BOOKS,
-        # "night_books": NT_BOOKS,
-        # "day_target_s": 20 * 60,    # OT morning session: ~20 min
-        # "night_target_s": 10 * 60,  # NT evening session: ~10 min
-        # "version": "kjv",
+    # "id": "whole_bible",
+    # "title": "The Whole Bible",
+    # "description": "Genesis to Revelation",
+    # "icon": "menu_book",
+    # "day_books": OT_BOOKS,
+    # "night_books": NT_BOOKS,
+    # "day_target_s": 20 * 60,    # OT morning session: ~20 min
+    # "night_target_s": 10 * 60,  # NT evening session: ~10 min
+    # "version": "kjv",
     # },
     # Example — sequential: single pool split between day and night sessions
     {
@@ -65,7 +65,7 @@ JOURNEY_CONFIGS = [
         "split_mode": "sequential",
         "books": ["ps"],
         "day_target_s": 10 * 60,
-        "night_target_s": 20 * 60,
+        "night_target_s": 10 * 60,
         "version": "kjv",
     },
     {
@@ -76,19 +76,76 @@ JOURNEY_CONFIGS = [
         "split_mode": "sequential",
         "books": ["prov"],
         "day_target_s": 10 * 60,
-        "night_target_s": 20 * 60,
+        "night_target_s": 10 * 60,
+        "version": "kjv",
+    },
+    {
+        "id": "wisdom_books",
+        "title": "Wisdom Books",
+        "description": "A journey through the wisdom books: Proverbs, Ecclesiastes, and Song of Songs",
+        "icon": "auto_stories",
+        "split_mode": "sequential",
+        "books": ["prov", "eccl", "song"],
+        "day_target_s": 10 * 60,
+        "night_target_s": 10 * 60,
+        "version": "kjv",
+    },
+    {
+        "id": "major_prophets",
+        "title": "Major Prophets",
+        "description": "A journey through the major prophets: Isaiah, Jeremiah, Lamentations, Ezekiel, and Daniel",
+        "icon": "auto_stories",
+        "split_mode": "sequential",
+        "books": ["isa", "jer", "lam", "ezek", "dan"],
+        "day_target_s": 10 * 60,
+        "night_target_s": 10 * 60,
+        "version": "kjv",
+    },
+    {
+        "id": "minor_prophets",
+        "title": "Minor Prophets",
+        "description": "A journey through the minor prophets",
+        "icon": "auto_stories",
+        "split_mode": "sequential",
+        "books": ["hos", "joel", "amos", "obad", "jonah", "mic", "nah", "hab", "zeph", "hag", "zech", "mal"],
+        "day_target_s": 10 * 60,
+        "night_target_s": 10 * 60,
+        "version": "kjv",
+    },
+    {
+        "id": "paul_letters",
+        "title": "Paul's Letters",
+        "description": "A journey through Paul's letters",
+        "icon": "auto_stories",
+        "split_mode": "sequential",
+        "books": ["rom", "1cor", "2cor", "gal", "eph", "phil", "col", "1thess", "2thess", "1tim", "2tim", "titus", "phlm"],
+        "day_target_s": 10 * 60,
+        "night_target_s": 10 * 60,
+        "version": "kjv",
+    },
+    {
+        "id": "gospels_and_acts",
+        "title": "Gospels and Acts",
+        "description": "A journey through the Gospels and Acts",
+        "icon": "auto_stories",
+        "split_mode": "sequential",
+        "books": ["matt", "mark", "luke", "john", "acts"],
+        "day_target_s": 10 * 60,
+        "night_target_s": 10 * 60,
         "version": "kjv",
     },
     # Example — interleaved: both sessions draw from two independent groups
     {
         "id": "whole_bible_balanced",
-        "title": "The Whole Bible (Balanced)",
-        "description": "OT and NT every morning and evening",
+        "title": "The Whole Bible",
+        "description": "A balanced journey through the entire Bible",
         "icon": "menu_book",
         "split_mode": "interleaved",
-        "group_a": OT_BOOKS,           # first pool (e.g. OT, or ["ps", "prov"])
-        "group_b": NT_BOOKS,           # second pool (e.g. NT, or ["matt", "john"])
-        "a_per_session_s": 20 * 60,    # how much of group A per session
+        # first pool (e.g. OT, or ["ps", "prov"])
+        "group_a": OT_BOOKS,
+        # second pool (e.g. NT, or ["matt", "john"])
+        "group_b": NT_BOOKS,
+        "a_per_session_s": 10 * 60,    # how much of group A per session
         "b_per_session_s": 10 * 60,     # how much of group B per session
         "version": "kjv",
     },
