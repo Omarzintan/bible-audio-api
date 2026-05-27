@@ -64,6 +64,15 @@ def _build_tts_backend(config: Dict) -> TTSBackend:
             keep_wav=config.get("kokoro_keep_wav", False),
         )
 
+    if backend_name == "chatterbox":
+        from src.tts.chatterbox import ChatterboxTTS
+        return ChatterboxTTS(
+            audio_prompt_path=config.get("chatterbox_audio_prompt_path", None),
+            exaggeration=config.get("chatterbox_exaggeration", 0.5),
+            cfg_weight=config.get("chatterbox_cfg_weight", 0.5),
+            device=config.get("chatterbox_device", "cuda"),
+        )
+
     from src.tts.elevenlabs import ElevenLabsTTS
     return ElevenLabsTTS(
         voice_id=config.get(
