@@ -124,7 +124,7 @@ def debug_chatterbox(audio_prompt_path: str = "/vol/voices/Marcus.wav") -> str:
         VOLUME_AUDIO_PATH:  audio_volume,
     },
     secrets=[modal.Secret.from_name("hf-token")],
-    timeout=7200,  # 2 hours — long books like Psalms/Isaiah
+    timeout=21600,  # 6 hours — long books like Psalms (150 chapters)
 )
 def process_book(
     book_id: str,
