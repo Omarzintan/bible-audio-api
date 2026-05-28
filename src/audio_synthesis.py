@@ -49,7 +49,7 @@ class AudioSynthesis:
             book_id, chapter_num, format, version or self.version, segment_num, start_verse, end_verse)
         return f"{settings.audio_storage_path}/{relative_path}"
 
-    def generate_chapter_audio(self, book_id: str, chapter_num: int, verses: List[str], segment_num: int = None, start_verse: int = None, end_verse: int = None) -> Dict:
+    def generate_chapter_audio(self, book_id: str, chapter_num: int, verses: List[str], segment_num: int = None, start_verse: int = None, end_verse: int = None, book_name: str = None) -> Dict:
         """Generate audio for a chapter via the configured TTS backend. Blocking."""
         if segment_num:
             print(
@@ -115,7 +115,10 @@ class AudioSynthesis:
                 }]
             }
 
+        announcement = f"{book_name}, Chapter {chapter_num}." if book_name else None
         full_text = " ".join(verses)
+        if announcement:
+            full_text = announcement + " " + full_text
         print(f"📝 Text length: {len(full_text)} characters")
 
         # Check if chapter is too long and needs splitting (only for non-segment calls)
@@ -145,18 +148,18 @@ class AudioSynthesis:
             }]
         }
 
-    async def generate_chapter_audio_async(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
+    async def generate_chapter_audio_async(self, book_id: str, chapter_num: int, verses: List[str], book_name: str = None) -> Dict:
         """Async wrapper: run generate_chapter_audio in a thread pool."""
         loop = asyncio.get_event_loop()
         with ThreadPoolExecutor(max_workers=1) as executor:
             result = await loop.run_in_executor(
-                executor, self._generate_chapter_audio_sync, book_id, chapter_num, verses
+                executor, self._generate_chapter_audio_sync, book_id, chapter_num, verses, book_name
             )
         return result
 
-    def _generate_chapter_audio_sync(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
+    def _generate_chapter_audio_sync(self, book_id: str, chapter_num: int, verses: List[str], book_name: str = None) -> Dict:
         """Blocking entry point used by the thread pool executor."""
-        return self.generate_chapter_audio(book_id, chapter_num, verses)
+        return self.generate_chapter_audio(book_id, chapter_num, verses, book_name=book_name)
 
     async def get_forced_alignment(self, audio_path: str, text: str) -> Dict:
         """Get word-level alignment for any audio file. Delegates to forced_alignment module."""

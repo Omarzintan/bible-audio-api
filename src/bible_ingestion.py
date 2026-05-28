@@ -68,13 +68,20 @@ class BibleIngestion:
 
         verses = self.repo.get_verses(book_id, chapter_num)
         # We don't need parentheses in the text for audio generation and alignment.
-        verse_texts = [verse.text.strip().replace("(", "").replace(")", "") for verse in verses]
+        verse_texts = [verse.text.strip().replace(
+            "(", "").replace(")", "") for verse in verses]
+
+        book = next((b for b in self.repo.get_books()
+                    if b.id == book_id), None)
+        book_title = (getattr(book, "short_title", None)
+                      or getattr(book, "title", None)) if book else None
 
         return {
             "book_id": book_id,
             "chapter_num": chapter_num,
             "total_verses": len(verses),
-            "verses": verse_texts
+            "verses": verse_texts,
+            "book_title": book_title,
         }
 
     def get_available_books(self) -> List[str]:

@@ -222,6 +222,7 @@ class TricycleProcessor:
         try:
             metadata = ingestion.get_chapter_metadata(book_id, chapter)
             verses = metadata["verses"]
+            book_title = metadata.get("book_title")
         except Exception as e:
             error_msg = f"Failed to load chapter {chapter}: {e}"
             logger.error(error_msg)
@@ -290,7 +291,7 @@ class TricycleProcessor:
                     self.progress.update_chapter_progress(
                         chapter, "synthesizing", "Generating audio...")
 
-                    result = await self.synthesis.generate_chapter_audio_async(book_id, chapter, verses)
+                    result = await self.synthesis.generate_chapter_audio_async(book_id, chapter, verses, book_name=book_title)
 
                 # Step 2: Get forced alignment (or skip it)
                 if self.config.get("skip_alignment", False):
