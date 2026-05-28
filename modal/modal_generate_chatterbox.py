@@ -80,7 +80,7 @@ app = modal.App("bible-audio-chatterbox", image=image)
     secrets=[modal.Secret.from_name("hf-token")],
     timeout=300,
 )
-def debug_chatterbox(audio_prompt_path: str = "/vol/voices/Lucy.wav") -> str:
+def debug_chatterbox(audio_prompt_path: str = "/vol/voices/Marcus.wav") -> str:
     """Run a quick Chatterbox generation and return diagnostic info."""
     import numpy as np
     import io
@@ -157,9 +157,9 @@ def process_book(
         f"version={version} voice_clone={'yes' if audio_prompt_path else 'default'}"
     )
 
-    # Fall back to the bundled Lucy voice if no custom prompt is supplied
+    # Fall back to the Marcus voice if no custom prompt is supplied
     resolved_prompt = audio_prompt_path or os.path.join(
-        VOLUME_VOICES_PATH, "Lucy.wav")
+        VOLUME_VOICES_PATH, "Marcus.wav")
 
     config = {
         "book":                          book_id,
