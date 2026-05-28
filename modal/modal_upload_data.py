@@ -24,7 +24,7 @@ def main():
 
         remote_path = f"/{version}/bible.db"
         print(f"⬆️  Uploading {db_path} → {VOLUME_NAME}:{remote_path}")
-        with volume.batch_upload() as batch:
+        with volume.batch_upload(force=True) as batch:
             batch.put_file(db_path, remote_path)
         uploaded += 1
 
