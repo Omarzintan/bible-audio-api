@@ -40,11 +40,12 @@ class Settings(BaseSettings):
             version = self.bible_version
         return f"{self.base_data_path}/{version}/bible.db"
 
-    def get_database_path(self, version: str = None) -> str:
+    def get_database_path(self, version: str = None, voice_alias: str = None) -> str:
         """Generate structured database path based on version and voice alias"""
         if version is None:
             version = self.bible_version
-        voice_alias = self.get_voice_alias()
+        if voice_alias is None:
+            voice_alias = self.get_voice_alias()
         return f"sqlite:///{self.base_data_path}/{version}/{voice_alias}/audio_timestamps.db"
 
     def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None) -> str:

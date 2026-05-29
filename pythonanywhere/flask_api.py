@@ -37,9 +37,10 @@ def after_request(response):
     return response
 
 
-def get_db_connection(version="kjv"):
+def get_db_connection(version="kjv", voice_alias=None):
     """Get database connection for specific version"""
-    db_path = f"data/{version}/{settings.get_voice_alias()}/audio_timestamps.db"
+    alias = voice_alias or settings.get_voice_alias()
+    db_path = f"data/{version}/{alias}/audio_timestamps.db"
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     return conn
@@ -121,6 +122,7 @@ def get_verse_audio(book, chapter, verse_range):
 
 def get_verse_audio_impl(version, book, chapter, verse_range):
     """Implementation for verse audio endpoints with segment support"""
+    voice_id = request.args.get('voice_id', None)
     # Parse verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
     try:
         if '-' in verse_range:
@@ -134,7 +136,7 @@ def get_verse_audio_impl(version, book, chapter, verse_range):
         return jsonify({"error": f"Invalid range for {book} {chapter}: {verse_range}"}), 400
 
     # Get database connection for version
-    conn = get_db_connection(version)
+    conn = get_db_connection(version, voice_alias=voice_id)
     try:
         cursor = conn.cursor()
 
@@ -231,6 +233,7 @@ def get_verse_stream_impl(version, book, chapter, verse_range):
     Single segment: returns one URL + verse seek positions.
     Multi-segment: returns per-segment URLs + timing offsets for ConcatenatingAudioSource.
     """
+    voice_id = request.args.get('voice_id', None)
     try:
         if '-' in verse_range:
             start_verse, end_verse = map(int, verse_range.split('-'))
@@ -242,7 +245,7 @@ def get_verse_stream_impl(version, book, chapter, verse_range):
     if start_verse < 1 or start_verse > end_verse:
         return jsonify({"error": f"Invalid range for {book} {chapter}: {verse_range}"}), 400
 
-    conn = get_db_connection(version)
+    conn = get_db_connection(version, voice_alias=voice_id)
     try:
         cursor = conn.cursor()
 
@@ -282,6 +285,7 @@ def get_verse_stream_impl(version, book, chapter, verse_range):
 
 def get_verse_info_impl(version, book, chapter, verse_range):
     """Implementation for verse info endpoints with segment-aware timing"""
+    voice_id = request.args.get('voice_id', None)
     # Parse verse range (e.g., "1-5" -> start_verse=1, end_verse=5)
     try:
         if '-' in verse_range:
@@ -294,12 +298,12 @@ def get_verse_info_impl(version, book, chapter, verse_range):
     if start_verse < 1 or start_verse > end_verse:
         return jsonify({"error": f"Invalid range for {book} {chapter}: {verse_range}"}), 400
 
-    # Get query parameter
+    # Get query parameters
     include_words = request.args.get(
         'include_words', 'false').lower() == 'true'
 
     # Get database connection for version
-    conn = get_db_connection(version)
+    conn = get_db_connection(version, voice_alias=voice_id)
     try:
         cursor = conn.cursor()
 
@@ -406,14 +410,17 @@ def get_chapter_audio(book, chapter):
 
 def get_chapter_audio_impl(version, book, chapter):
     """Implementation for chapter audio endpoints"""
+    voice_id = request.args.get('voice_id', None)
+    synth = AudioSynthesis(
+        voice_alias=voice_id) if voice_id else audio_synthesis
     # Use structured audio path with version
-    audio_file = audio_synthesis.get_full_audio_path(
-        book.lower(), int(chapter), "m4a", version)
+    audio_file = synth.get_full_audio_path(
+        book.lower(), int(chapter), "m4a", version=version)
 
     if not os.path.exists(audio_file):
         # Fallback to MP3 if M4A doesn't exist
-        audio_file = audio_synthesis.get_full_audio_path(
-            book.lower(), int(chapter), "mp3", version)
+        audio_file = synth.get_full_audio_path(
+            book.lower(), int(chapter), "mp3", version=version)
         if not os.path.exists(audio_file):
             return jsonify({"error": f"Chapter audio not found for version {version}"}), 404
         media_type = "audio/mpeg"
@@ -514,7 +521,8 @@ def journey_day(journey_id, day):
 def get_all_chapter_durations():
     """Return a flat list of {book, chapter, duration_s} for all chapters in a version."""
     version = request.args.get('version', 'kjv')
-    conn = get_db_connection(version)
+    voice_id = request.args.get('voice_id', None)
+    conn = get_db_connection(version, voice_alias=voice_id)
     try:
         cursor = conn.cursor()
         cursor.execute("""

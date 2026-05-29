@@ -80,14 +80,15 @@ def audit_worker(worker_id, book_chunk):
 # --- 3. Orchestration ---
 
 
-def run_stress_test(version: str, host: str, threads: int):
+def run_stress_test(version: str, host: str, threads: int, voice_id: str = None):
     API_KEY = os.environ.get("API_SECRET_KEY")
     if not API_KEY:
         print("❌ Error: Set API_SECRET_KEY environment variable first.")
         return
 
     global URL_TEMPLATE, BIBLE_MAP, HEADERS
-    URL_TEMPLATE = f"{host}/api/verses/{version}/{{book}}/{{chapter}}/1-{{num_verses}}/info?include_words=true"
+    voice_param = f"&voice_id={voice_id}" if voice_id else ""
+    URL_TEMPLATE = f"{host}/api/verses/{version}/{{book}}/{{chapter}}/1-{{num_verses}}/info?include_words=true{voice_param}"
     BIBLE_MAP = get_verse_counts(version)
     HEADERS = {"X-API-KEY": API_KEY, "Content-Type": "application/json"}
 
@@ -96,6 +97,7 @@ def run_stress_test(version: str, host: str, threads: int):
     print(
         f"🔥 Starting Stress Test: {threads} Threads | ~{len(BIBLE_MAP) // threads} Books Per Thread")
     print(f"   Version : {version}")
+    print(f"   Voice   : {voice_id or 'default'}")
     print(f"   Host    : {host}")
     start_time = time.time()
 
@@ -147,5 +149,8 @@ if __name__ == "__main__":
                         help="API host (default: http://localhost:8000)")
     parser.add_argument("--threads", type=int, default=6,
                         help="Number of worker threads (default: 6)")
+    parser.add_argument("--voice-id", type=str, default=None,
+                        help="Voice alias to test (e.g. marcus, default)")
     args = parser.parse_args()
-    run_stress_test(version=args.version, host=args.host, threads=args.threads)
+    run_stress_test(version=args.version, host=args.host,
+                    threads=args.threads, voice_id=args.voice_id)

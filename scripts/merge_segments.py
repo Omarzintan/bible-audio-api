@@ -33,12 +33,13 @@ CHAPTERS = [
 ]
 
 
-def get_paths(version: str):
+def get_paths(version: str, voice_alias: str = None):
     sys.path.insert(0, ".")
-    from src.config import VOICE_ALIASES, Settings
-    s = Settings()
-    voice_alias = VOICE_ALIASES.get(
-        s.elevenlabs_voice_id, s.elevenlabs_voice_id)
+    if voice_alias is None:
+        from src.config import VOICE_ALIASES, Settings
+        s = Settings()
+        voice_alias = VOICE_ALIASES.get(
+            s.elevenlabs_voice_id, s.elevenlabs_voice_id)
     parts = ["audio", "m4a", version] + ([voice_alias] if voice_alias else [])
     audio_dir = os.path.join(*parts)
     db_parts = ["data", version] + \
@@ -268,9 +269,11 @@ def main():
                         help="Bible version (default: kjv)")
     parser.add_argument("--audio-only", action="store_true",
                         help="Merge audio files only — skip DB timestamp updates")
+    parser.add_argument("--voice-id", type=str, default=None,
+                        help="Voice alias (e.g. marcus, default)")
     args = parser.parse_args()
 
-    audio_dir, db_path = get_paths(args.version)
+    audio_dir, db_path = get_paths(args.version, voice_alias=args.voice_id)
     print(f"Version  : {args.version}")
     print(f"Audio dir: {audio_dir}")
     if not args.audio_only:

@@ -365,6 +365,7 @@ Examples:
     config['tts_backend'] = args.tts_backend
     if args.voice_id:
         config['elevenlabs_voice_id'] = args.voice_id
+        config['voice_alias'] = args.voice_id
     if args.tts_backend == 'kokoro':
         config['kokoro_voice'] = args.kokoro_voice
         config['kokoro_speed'] = args.kokoro_speed

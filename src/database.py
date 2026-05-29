@@ -65,9 +65,9 @@ class WordTimestamp(Base):
 # ====== DATABASE SETUP ======
 
 
-def init_database(version: str = None):
+def init_database(version: str = None, voice_alias: str = None):
     """Initialize database and create all tables using structured path"""
-    database_url = settings.get_database_path(version)
+    database_url = settings.get_database_path(version, voice_alias=voice_alias)
 
     # Create directory structure if it doesn't exist
     db_path = database_url.replace("sqlite:///", "")

@@ -30,13 +30,15 @@ class TricycleProcessor:
         self.synthesis = AudioSynthesis(
             tts_backend=tts_backend,
             version=self.audio_version,
-            alignment_only=config.get("alignment_only", False))
+            alignment_only=config.get("alignment_only", False),
+            voice_alias=config.get("voice_alias", None))
 
     def _chapter_has_timestamps(self, book_id: str, chapter: int, expected_verse_count: int) -> bool:
         """Return True if all verses for a chapter already have timestamps in the DB."""
         try:
             from src.database import init_database, get_session, VerseTimestamp
-            engine = init_database(self.audio_version)
+            engine = init_database(
+                self.audio_version, voice_alias=self.config.get("voice_alias"))
             session = get_session(engine)
             try:
                 count = session.query(VerseTimestamp).filter(
@@ -75,7 +77,8 @@ class TricycleProcessor:
                 print("🔍 Checking for existing chapters...")
                 from src.database import init_database, get_session, VerseTimestamp
 
-                engine = init_database(self.audio_version)
+                engine = init_database(
+                    self.audio_version, voice_alias=self.config.get("voice_alias"))
                 session = get_session(engine)
 
                 try:

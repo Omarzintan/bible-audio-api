@@ -166,6 +166,7 @@ def main():
     base_config["force_realignment"] = args.force_realignment
     if args.voice_id:
         base_config["elevenlabs_voice_id"] = args.voice_id
+        base_config["voice_alias"] = args.voice_id
 
     # Session tracking
     session_id = str(uuid.uuid4())[:8]
@@ -209,7 +210,8 @@ def main():
         chapters = list(range(1, n_chapters + 1))
 
         # Skip check
-        if args.skip_existing and is_book_done(book_id, n_chapters, version):
+        voice_alias = args.voice_id or "default"
+        if args.skip_existing and is_book_done(book_id, n_chapters, version, voice_alias):
             print(
                 f"⏭️  [{idx}/{total_books}] {book_id} — skipping (all {n_chapters} chapters exist)")
             update_book_log(session_id, book_id, "skipped",

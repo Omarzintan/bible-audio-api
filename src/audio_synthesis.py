@@ -25,23 +25,27 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 class AudioSynthesis:
     """🔊 Audio synthesis orchestrator — TTS backend is swappable."""
 
-    def __init__(self, tts_backend: TTSBackend = None, version: str = None, alignment_only: bool = False):
+    def __init__(self, tts_backend: TTSBackend = None, version: str = None, alignment_only: bool = False, voice_alias: str = None):
         self.tts = tts_backend or ElevenLabsTTS()
         self.version = version or settings.bible_version
         self.alignment_only = alignment_only
+        self._voice_alias = voice_alias  # explicit override; falls back to settings
+
+    def _get_voice_alias(self) -> str:
+        """Return the effective voice alias (explicit override or settings default)."""
+        return self._voice_alias if self._voice_alias is not None else settings.get_voice_alias()
 
     def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None,
                        segment_num: int = None, start_verse: int = None, end_verse: int = None) -> str:
         """Generate structured audio file path"""
+        resolved_version = version or self.version or settings.bible_version
+        voice_alias = self._get_voice_alias()
         if segment_num and start_verse and end_verse:
-            # Handle segment files
             filename = f"{book_id}_{chapter_num}_part{segment_num}_v{start_verse}-{end_verse}.{format}"
-            resolved_version = version or settings.bible_version
-            relative_path = f"{format}/{resolved_version}/{settings.get_voice_alias()}/{book_id}/{filename}"
-            return relative_path
+            return f"{format}/{resolved_version}/{voice_alias}/{book_id}/{filename}"
         else:
-            # Handle regular chapter files
-            return settings.get_audio_path(book_id, chapter_num, format, version)
+            filename = f"{book_id}_{chapter_num}.{format}"
+            return f"{format}/{resolved_version}/{voice_alias}/{book_id}/{filename}"
 
     def get_full_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", segment_num: int = None, start_verse: int = None, end_verse: int = None, version: str = None) -> str:
         """Generate full audio file path including storage directory"""
@@ -190,7 +194,8 @@ class AudioSynthesis:
         """Save both verse and word timestamps to database using SQLAlchemy"""
 
         # Initialize database - use version-specific path
-        engine = init_database(self.version)
+        engine = init_database(
+            self.version, voice_alias=self._get_voice_alias() or None)
         session = get_session(engine)
 
         try:
