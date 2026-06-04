@@ -227,6 +227,7 @@ def remediate_chapter(
     cfg_weight:        float = 0.5,
     dry_run:           bool = False,
     skip_alignment:    bool = False,
+    use_turbo:         bool = True,
 ) -> dict:
     """
     1. Find which sentence-level chunks contain the faulty verses.
@@ -242,6 +243,7 @@ def remediate_chapter(
     import torchaudio as ta
     from pydub import AudioSegment
     from chatterbox.tts_turbo import ChatterboxTurboTTS
+    from chatterbox.tts import ChatterboxTTS as ChatterboxFullTTS
 
     os.chdir("/app")
     sys.path.insert(0, "/app")
@@ -309,8 +311,12 @@ def remediate_chapter(
     # --- 4. Load Chatterbox model ---
     resolved_prompt = audio_prompt_path or os.path.join(
         VOLUME_VOICES_PATH, "Marcus.wav")
-    print(f"🔄 Loading ChatterboxTurbo...")
-    model = ChatterboxTurboTTS.from_pretrained(device="cuda")
+    if use_turbo:
+        print(f"🔄 Loading ChatterboxTurbo...")
+        model = ChatterboxTurboTTS.from_pretrained(device="cuda")
+    else:
+        print(f"🔄 Loading Chatterbox (full)...")
+        model = ChatterboxFullTTS.from_pretrained(device="cuda")
     gen_kwargs = {"exaggeration": exaggeration, "cfg_weight": cfg_weight}
     if os.path.exists(resolved_prompt):
         gen_kwargs["audio_prompt_path"] = resolved_prompt
@@ -440,6 +446,7 @@ def main(
     min_severity:      str = "minor",   # minor | major | critical
     dry_run:           bool = False,
     skip_alignment:    bool = False,
+    use_turbo:         bool = True,
     limit:             int = 0,          # 0 = no limit
 ):
     """
@@ -492,6 +499,7 @@ def main(
             cfg_weight,
             dry_run,
             skip_alignment,
+            use_turbo,
         )
         for fault in filtered
     ]

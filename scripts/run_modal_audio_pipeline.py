@@ -72,17 +72,25 @@ def print_fault_summary(counts: dict, round_num: Optional[int] = None):
 # ---------------------------------------------------------------------------
 
 def step_generate(version: str, voice_alias: str, start_book: Optional[str],
-                  end_book: Optional[str], skip_existing: bool, dry_run: bool) -> int:
+                  end_book: Optional[str], skip_existing: bool, use_turbo: bool,
+                  exaggeration: float, cfg_weight: float, chunk_size: int,
+                  force_realignment: bool, dry_run: bool) -> int:
     print("\n" + "=" * 60)
     print("🎙️  STEP: Generate audio")
     print("=" * 60)
-    args = ["modal/modal_generate_chatterbox.py", f"--version={version}"]
+    args = ["modal/modal_generate_chatterbox.py", f"--version={version}",
+            f"--exaggeration={exaggeration}", f"--cfg-weight={cfg_weight}",
+            f"--chunk-size={chunk_size}"]
     if start_book:
         args.append(f"--start-book={start_book}")
     if end_book:
         args.append(f"--end-book={end_book}")
     if skip_existing:
         args.append("--skip-existing")
+    if not use_turbo:
+        args.append("--no-use-turbo")
+    if force_realignment:
+        args.append("--force-realignment")
     return run_modal(args, dry_run)
 
 
@@ -105,7 +113,7 @@ def step_validate(version: str, voice_alias: str, start_book: Optional[str],
 
 
 def step_remediate(faults_path: str, version: str, voice_alias: str,
-                   min_severity: str, dry_run: bool) -> int:
+                   min_severity: str, use_turbo: bool, dry_run: bool) -> int:
     print("\n" + "=" * 60)
     print("🔧 STEP: Remediate")
     print("=" * 60)
@@ -116,6 +124,8 @@ def step_remediate(faults_path: str, version: str, voice_alias: str,
         f"--voice-alias={voice_alias}",
         f"--min-severity={min_severity}",
     ]
+    if not use_turbo:
+        args.append("--no-use-turbo")
     return run_modal(args, dry_run)
 
 
@@ -139,6 +149,13 @@ def main():
     parser.add_argument("--max-rounds",    type=int, default=5,
                         help="Max validate→remediate cycles (default: 5)")
     parser.add_argument("--faults-path",   default="faults.json")
+    parser.add_argument("--no-use-turbo",       action="store_true",
+                        help="Use full Chatterbox model (slower, respects cfg_weight/exaggeration)")
+    parser.add_argument("--exaggeration",        type=float, default=0.5)
+    parser.add_argument("--cfg-weight",          type=float, default=0.5)
+    parser.add_argument("--chunk-size",          type=int,   default=120)
+    parser.add_argument("--force-realignment",   action="store_true",
+                        help="Force re-run of forced alignment even if timestamps exist")
     parser.add_argument("--dry-run",       action="store_true",
                         help="Print commands without running them")
     args = parser.parse_args()
@@ -150,13 +167,18 @@ def main():
     print(f"   Scope        : {scope}")
     print(f"   Min severity : {args.min_severity}")
     print(f"   Max rounds   : {args.max_rounds}")
+    print(f"   Turbo model  : {not args.no_use_turbo}")
+    print(
+        f"   Exaggeration : {args.exaggeration}  cfg_weight={args.cfg_weight}  chunk_size={args.chunk_size}")
     print(f"   Dry run      : {args.dry_run}")
     print(f"{'=' * 60}")
 
     # --- Step 1: Generate (optional) ---
     if args.generate:
         rc = step_generate(args.version, args.voice_alias, args.start_book,
-                           args.end_book, args.skip_existing, args.dry_run)
+                           args.end_book, args.skip_existing, not args.no_use_turbo,
+                           args.exaggeration, args.cfg_weight, args.chunk_size,
+                           args.force_realignment, args.dry_run)
         if rc != 0:
             print(f"\n❌ Generation failed (exit {rc}). Aborting.")
             sys.exit(rc)
@@ -181,7 +203,7 @@ def main():
             break
 
         rc = step_remediate(args.faults_path, args.version, args.voice_alias,
-                            args.min_severity, args.dry_run)
+                            args.min_severity, not args.no_use_turbo, args.dry_run)
         if rc != 0:
             print(f"\n❌ Remediation failed (exit {rc}). Aborting.")
             sys.exit(rc)

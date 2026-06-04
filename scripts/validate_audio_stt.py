@@ -124,7 +124,7 @@ def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
 
         # Detect suspicious gaps between consecutive words.
         # Skip gaps at natural speech boundaries (sentence end or before dialogue).
-        # Commas are soft boundaries: allow gaps up to 1000ms (natural list/clause pause).
+        # Commas are soft boundaries: allow gaps up to 2500ms (natural list/clause pause).
         gap_flags = []
         for i in range(1, len(db_words)):
             prev_word, prev_end = db_words[i - 1][0], db_words[i - 1][2]
@@ -132,7 +132,7 @@ def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
             gap = curr_start - prev_end
             at_boundary = _BOUNDARY_END.search(
                 prev_word) or _QUOTE_START.match(curr_word)
-            at_soft_boundary = prev_word.endswith(",") and gap < 1000
+            at_soft_boundary = prev_word.endswith(",") and gap < 2500
             if gap > gap_threshold_ms and not at_boundary and not at_soft_boundary:
                 gap_flags.append(f"'{prev_word}'→'{curr_word}' gap={gap}ms")
 

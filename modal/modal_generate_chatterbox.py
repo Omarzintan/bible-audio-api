@@ -139,6 +139,7 @@ def process_book(
     skip_existing: bool = False,
     use_turbo: bool = True,
     force_realignment: bool = False,
+    chunk_size: int = 120,
 ) -> dict:
     """Process all chapters of a single book using Chatterbox Turbo TTS."""
     import asyncio
@@ -180,6 +181,7 @@ def process_book(
         "skip_alignment":                False,
         "force_realignment":              force_realignment,
         "chatterbox_use_turbo":           use_turbo,
+        "chatterbox_chunk_size":          chunk_size,
         "skip_existing":                 skip_existing,
         "regenerate_existing_audio":     False,
         "parallel_processing":           False,  # GPU already saturated per book
@@ -212,6 +214,7 @@ def main(
     skip_existing:       bool = False,
     use_turbo:           bool = True,
     force_realignment:   bool = False,
+    chunk_size:          int = 120,
     dry_run:             bool = False,
 ):
     from src.books import get_books, get_chapter_counts
@@ -235,7 +238,8 @@ def main(
     print(f"   Books        : {len(books)}  ({books[0]} → {books[-1]})")
     print(f"   Chapters     : {total_chapters}")
     print(f"   Voice clone  : {audio_prompt_path or 'default'}")
-    print(f"   Exaggeration : {exaggeration}  cfg_weight={cfg_weight}")
+    print(
+        f"   Exaggeration : {exaggeration}  cfg_weight={cfg_weight}  chunk_size={chunk_size}")
     print(f"   Skip existing: {skip_existing}")
     print(f"   Turbo model  : {use_turbo}")
     print(f"   Force realign: {force_realignment}")
@@ -251,7 +255,7 @@ def main(
     results = list(process_book.starmap(
         [
             (b, version, audio_prompt_path, exaggeration,
-             cfg_weight, skip_existing, use_turbo, force_realignment)
+             cfg_weight, skip_existing, use_turbo, force_realignment, chunk_size)
             for b in books
         ]
     ))
