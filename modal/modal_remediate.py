@@ -210,7 +210,10 @@ def find_faulty_chunks(
         VOLUME_VOICES_PATH: voices_volume,
         VOLUME_AUDIO_PATH:  audio_volume,
     },
-    secrets=[modal.Secret.from_name("hf-token")],
+    secrets=[
+        modal.Secret.from_name("hf-token"),
+        modal.Secret.from_name("elevenlabs"),
+    ],
     timeout=3600,
 )
 def remediate_chapter(
@@ -223,7 +226,7 @@ def remediate_chapter(
     exaggeration:      float = 0.5,
     cfg_weight:        float = 0.5,
     dry_run:           bool = False,
-    skip_alignment:    bool = True,
+    skip_alignment:    bool = False,
 ) -> dict:
     """
     1. Find which sentence-level chunks contain the faulty verses.
@@ -436,7 +439,7 @@ def main(
     cfg_weight:        float = 0.5,
     min_severity:      str = "minor",   # minor | major | critical
     dry_run:           bool = False,
-    skip_alignment:    bool = True,
+    skip_alignment:    bool = False,
     limit:             int = 0,          # 0 = no limit
 ):
     """

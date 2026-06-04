@@ -14,6 +14,7 @@ Setup (first time):
     pip install modal
     modal setup
     modal secret create hf-token HF_TOKEN=<your-huggingface-token>
+    modal secret create elevenlabs ELEVENLABS_API_KEY=<your-key>
     python modal/modal_upload_data.py                # upload bible.db files (shared with Kokoro)
 
 Voice cloning (optional, later):
@@ -123,7 +124,10 @@ def debug_chatterbox(audio_prompt_path: str = "/vol/voices/Marcus.wav") -> str:
         VOLUME_VOICES_PATH: voices_volume,
         VOLUME_AUDIO_PATH:  audio_volume,
     },
-    secrets=[modal.Secret.from_name("hf-token")],
+    secrets=[
+        modal.Secret.from_name("hf-token"),
+        modal.Secret.from_name("elevenlabs"),
+    ],
     timeout=21600,  # 6 hours — long books like Psalms (150 chapters)
 )
 def process_book(
@@ -170,7 +174,7 @@ def process_book(
         "chatterbox_exaggeration":       exaggeration,
         "chatterbox_cfg_weight":         cfg_weight,
         "chatterbox_device":             "cuda",
-        "skip_alignment":                True,
+        "skip_alignment":                False,
         "skip_existing":                 skip_existing,
         "regenerate_existing_audio":     False,
         "parallel_processing":           False,  # GPU already saturated per book
