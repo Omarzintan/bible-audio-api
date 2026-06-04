@@ -98,7 +98,7 @@ def load_chapter_verse_rows(conn: sqlite3.Connection, book_id: str, chapter: int
 def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
                      verse_texts: Dict[str, str], threshold: float,
                      gap_threshold_ms: int, min_word_dur_ms: int,
-                     verbose: bool) -> List[Issue]:
+                     verbose: bool, log=None) -> List[Issue]:
     """
     Fast check: compare words stored in word_timestamps against expected bible text.
     Also flags suspicious intra-verse word gaps (likely hallucinated phrases).
@@ -124,6 +124,7 @@ def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
 
         # Detect suspicious gaps between consecutive words.
         # Skip gaps at natural speech boundaries (sentence end or before dialogue).
+        # Commas are soft boundaries: allow gaps up to 1000ms (natural list/clause pause).
         gap_flags = []
         for i in range(1, len(db_words)):
             prev_word, prev_end = db_words[i - 1][0], db_words[i - 1][2]
@@ -131,7 +132,8 @@ def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
             gap = curr_start - prev_end
             at_boundary = _BOUNDARY_END.search(
                 prev_word) or _QUOTE_START.match(curr_word)
-            if gap > gap_threshold_ms and not at_boundary:
+            at_soft_boundary = prev_word.endswith(",") and gap < 1000
+            if gap > gap_threshold_ms and not at_boundary and not at_soft_boundary:
                 gap_flags.append(f"'{prev_word}'→'{curr_word}' gap={gap}ms")
 
         # Detect alignment failures via word duration.
@@ -195,7 +197,7 @@ def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
                 detail += f"  short=[{', '.join(dur_flags)}]"
             if ghost_flags:
                 detail += f"  ghost=[{', '.join(ghost_flags)}]"
-            print(f"    {icon} {verse_ref}  {detail}")
+            print(f"    {icon} {verse_ref}  {detail}", file=log or sys.stdout)
 
         if flagged:
             # Severity: critical = any 0ms word or 5+ short words
@@ -324,7 +326,7 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
 
 def process_chapter(version: str, voice_alias: str, book_id: str, chapter: int,
                     mode: str, model_size: str, threshold: float, gap_threshold_ms: int,
-                    min_word_dur_ms: int, report_only: bool, verbose: bool) -> dict:
+                    min_word_dur_ms: int, report_only: bool, verbose: bool, log=None) -> dict:
     db_path = get_db_path(version, voice_alias)
     if not os.path.exists(db_path):
         return {"skipped": True, "reason": f"DB not found: {db_path}"}
@@ -346,12 +348,13 @@ def process_chapter(version: str, voice_alias: str, book_id: str, chapter: int,
 
     if mode in ("db", "full"):
         issues += check_chapter_db(conn, book_id, chapter, verse_texts,
-                                   threshold, gap_threshold_ms, min_word_dur_ms, verbose)
+                                   threshold, gap_threshold_ms, min_word_dur_ms, verbose, log=log)
 
     if mode in ("stt", "full"):
         audio_path = os.path.join("audio", verse_rows[0]["file_path"])
         if not os.path.exists(audio_path):
-            print(f"  ⚠️  Audio not found: {audio_path}")
+            print(
+                f"  ⚠️  Audio not found: {audio_path}", file=log or sys.stdout)
         else:
             issues += check_chapter_stt(conn, book_id, chapter, audio_path,
                                         verse_texts, model_size, threshold,
@@ -451,7 +454,8 @@ def main():
         chapters = parse_chapters(args.chapters) if args.chapters and not args.full_bible \
             else get_book_chapters(args.version, voice_alias, book_id)
 
-        print(f"\n📖 {book_id.upper()} ({len(chapters)} chapters)")
+        print(f"\n📖 {book_id.upper()} ({len(chapters)} chapters)",
+              file=sys.stderr if args.output == 'json' else sys.stdout)
 
         for chapter in chapters:
             result = process_chapter(
@@ -461,11 +465,13 @@ def main():
                 threshold=args.wer_threshold, gap_threshold_ms=args.gap_threshold,
                 min_word_dur_ms=args.min_word_dur,
                 report_only=args.report_only, verbose=args.verbose,
+                log=sys.stderr if args.output == 'json' else None,
             )
 
             if result["skipped"]:
                 print(
-                    f"  ⏭️  {book_id}.{chapter} skipped — {result['reason']}")
+                    f"  ⏭️  {book_id}.{chapter} skipped — {result['reason']}",
+                    file=sys.stderr if args.output == 'json' else sys.stdout)
                 continue
 
             total_verses += result["total"]
@@ -473,7 +479,8 @@ def main():
             all_issues.extend(result["issues"])
             icon = "✅" if n == 0 else "⚠️ "
             print(
-                f"  {icon} {book_id}.{chapter}  issues={n}/{result['total']}")
+                f"  {icon} {book_id}.{chapter}  issues={n}/{result['total']}",
+                file=sys.stderr if args.output == 'json' else sys.stdout)
 
     if args.output == "json":
         # Group by chapter for remediation scripts
