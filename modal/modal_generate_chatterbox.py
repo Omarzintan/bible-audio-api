@@ -137,6 +137,8 @@ def process_book(
     exaggeration: float,
     cfg_weight: float,
     skip_existing: bool = False,
+    use_turbo: bool = True,
+    force_realignment: bool = False,
 ) -> dict:
     """Process all chapters of a single book using Chatterbox Turbo TTS."""
     import asyncio
@@ -170,11 +172,14 @@ def process_book(
         "chapters":                      chapters,
         "bible_version":                 version,
         "tts_backend":                   "chatterbox",
+        "voice_alias":                   "marcus",
         "chatterbox_audio_prompt_path":  resolved_prompt,
         "chatterbox_exaggeration":       exaggeration,
         "chatterbox_cfg_weight":         cfg_weight,
         "chatterbox_device":             "cuda",
         "skip_alignment":                False,
+        "force_realignment":              force_realignment,
+        "chatterbox_use_turbo":           use_turbo,
         "skip_existing":                 skip_existing,
         "regenerate_existing_audio":     False,
         "parallel_processing":           False,  # GPU already saturated per book
@@ -204,8 +209,10 @@ def main(
     audio_prompt_path: Optional[str] = None,
     exaggeration:      float = 0.5,
     cfg_weight:        float = 0.5,
-    skip_existing:     bool = False,
-    dry_run:           bool = False,
+    skip_existing:       bool = False,
+    use_turbo:           bool = True,
+    force_realignment:   bool = False,
+    dry_run:             bool = False,
 ):
     from src.books import get_books, get_chapter_counts
 
@@ -230,6 +237,8 @@ def main(
     print(f"   Voice clone  : {audio_prompt_path or 'default'}")
     print(f"   Exaggeration : {exaggeration}  cfg_weight={cfg_weight}")
     print(f"   Skip existing: {skip_existing}")
+    print(f"   Turbo model  : {use_turbo}")
+    print(f"   Force realign: {force_realignment}")
     print(f"   GPU          : A10G")
     print(f"   Volumes      : bible-data | chatterbox-voices | bible-audio\n")
 
@@ -241,7 +250,8 @@ def main(
     # Fan out — one Modal container per book
     results = list(process_book.starmap(
         [
-            (b, version, audio_prompt_path, exaggeration, cfg_weight, skip_existing)
+            (b, version, audio_prompt_path, exaggeration,
+             cfg_weight, skip_existing, use_turbo, force_realignment)
             for b in books
         ]
     ))

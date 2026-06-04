@@ -28,6 +28,8 @@ class ChatterboxTTS(TTSBackend):
         exaggeration: float = 0.5,
         cfg_weight: float = 0.5,
         device: str = "cuda",
+        chunk_size: int = 120,
+        use_turbo: bool = True,
     ):
         """
         Args:
@@ -36,16 +38,28 @@ class ChatterboxTTS(TTSBackend):
             exaggeration:      Emotion/expressiveness (0.0–1.0). Default 0.5.
             cfg_weight:        Pacing control (lower = faster). Default 0.5.
             device:            Torch device ("cuda" or "cpu").
+            chunk_size:        Max chars per TTS chunk. Smaller = fewer hallucinations
+                               but more seams. Default 120 (~1 sentence).
+            use_turbo:         Use ChatterboxTurboTTS (faster, ignores exaggeration/cfg)
+                               or ChatterboxTTS (slower, fully controllable). Default True.
         """
         self.audio_prompt_path = audio_prompt_path
         self.exaggeration = exaggeration
         self.cfg_weight = cfg_weight
         self.device = device
-        self.chunk_size = 200  # smaller chunks prevent Turbo from looping/repeating sentences
+        self.use_turbo = use_turbo
+        # smaller chunks prevent Turbo from looping/repeating sentences
+        self.chunk_size = chunk_size
 
-        print(f"🔄 Loading ChatterboxTurbo model on {device}...")
-        self.model = ChatterboxTurboTTS.from_pretrained(device=device)
-        print("✅ ChatterboxTurbo model loaded.")
+        if use_turbo:
+            print(f"🔄 Loading ChatterboxTurbo model on {device}...")
+            self.model = ChatterboxTurboTTS.from_pretrained(device=device)
+            print("✅ ChatterboxTurbo model loaded.")
+        else:
+            from chatterbox.tts import ChatterboxTTS as ChatterboxFullTTS
+            print(f"🔄 Loading Chatterbox (full) model on {device}...")
+            self.model = ChatterboxFullTTS.from_pretrained(device=device)
+            print("✅ Chatterbox (full) model loaded.")
 
     def _chunk_text(self, text: str) -> list:
         """Group sentences into chunks under chunk_size chars.

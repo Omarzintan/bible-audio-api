@@ -110,7 +110,7 @@ def step_remediate(faults_path: str, version: str, voice_alias: str,
     print("🔧 STEP: Remediate")
     print("=" * 60)
     args = [
-        "modal/modal_remediate.py",
+        "modal/modal_remediate.py::main",
         f"--faults-path={faults_path}",
         f"--version={version}",
         f"--voice-alias={voice_alias}",

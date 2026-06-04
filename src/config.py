@@ -1,3 +1,5 @@
+import os
+
 from pydantic_settings import BaseSettings
 from typing import Optional
 
@@ -38,7 +40,8 @@ class Settings(BaseSettings):
         """Get path to Bible text database for specific version"""
         if version is None:
             version = self.bible_version
-        return f"{self.base_data_path}/{version}/bible.db"
+        base = os.environ.get("BASE_DATA_PATH", self.base_data_path)
+        return f"{base}/{version}/bible.db"
 
     def get_database_path(self, version: str = None, voice_alias: str = None) -> str:
         """Generate structured database path based on version and voice alias"""
@@ -46,7 +49,8 @@ class Settings(BaseSettings):
             version = self.bible_version
         if voice_alias is None:
             voice_alias = self.get_voice_alias()
-        return f"sqlite:///{self.base_data_path}/{version}/{voice_alias}/audio_timestamps.db"
+        base = os.environ.get("BASE_DATA_PATH", self.base_data_path)
+        return f"sqlite:///{base}/{version}/{voice_alias}/audio_timestamps.db"
 
     def get_audio_path(self, book_id: str, chapter_num: int, format: str = "m4a", version: str = None) -> str:
         """Generate structured audio file path (relative to base_audio_path)"""
@@ -54,6 +58,8 @@ class Settings(BaseSettings):
             version = self.bible_version
         voice_alias = self.get_voice_alias()
         filename = f"{book_id}_{chapter_num}.{format}"
+        base_audio = os.environ.get(
+            "AUDIO_STORAGE_PATH", self.audio_storage_path)
         return f"{format}/{version}/{voice_alias}/{book_id}/{filename}"
 
     class Config:
