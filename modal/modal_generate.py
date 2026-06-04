@@ -47,7 +47,7 @@ image = (
     .apt_install("ffmpeg")
     .pip_install_from_requirements("requirements.txt")
     .add_local_dir("src", remote_path="/app/src")
-    .add_local_file("tricycle_alignment.py", remote_path="/app/tricycle_alignment.py")
+    .add_local_file("apps/pipeline/tricycle_alignment.py", remote_path="/app/tricycle_alignment.py")
 )
 
 # ---------------------------------------------------------------------------

@@ -4,13 +4,16 @@
 Command-line interface for batch processing Bible chapters with tracking
 """
 
+from tricycle_alignment import run_with_config
 import argparse
 import json
+import os
+import sys
 import uuid
 from datetime import datetime
 from typing import Dict, List, Tuple
-from tricycle_alignment import run_with_config
-import os
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def load_processing_log() -> Dict:
