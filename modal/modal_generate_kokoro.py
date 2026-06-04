@@ -5,10 +5,10 @@ Runs book-level parallel generation on Modal using Kokoro-ONNX (no ElevenLabs re
 Audio files and timestamps are written to Modal Volumes and can be downloaded manually.
 
 Usage:
-    modal run modal_generate.py                          # full WEB Bible
-    modal run modal_generate.py --start-book mat         # New Testament
-    modal run modal_generate.py --start-book mat --end-book jhn
-    modal run modal_generate.py --dry-run                # preview only
+    modal run modal/modal_generate_kokoro.py                          # full WEB Bible
+    modal run modal/modal_generate_kokoro.py --start-book mat         # New Testament
+    modal run modal/modal_generate_kokoro.py --start-book mat --end-book jhn
+    modal run modal/modal_generate_kokoro.py --dry-run                # preview only
 
 Setup (first time):
     pip install modal

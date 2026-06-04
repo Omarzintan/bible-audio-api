@@ -34,7 +34,7 @@ def main():
 
     print(
         f"\n✅ Uploaded {uploaded} bible.db file(s) to '{VOLUME_NAME}' volume.")
-    print("You can now run:  modal run modal_generate.py")
+    print("You can now run:  modal run modal/modal_generate_kokoro.py")
 
 
 if __name__ == "__main__":
