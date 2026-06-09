@@ -2,15 +2,15 @@
 """
 Bible audio pipeline orchestrator.
 
-Runs the full generate → validate → remediate loop on Modal.
+Runs the audio pipeline on Modal: generate → db validate → stt validate → summary.
+Remediation is done manually using modal_remediate.py after reviewing faults.json.
 
 Usage:
-    python scripts/run_modal_audio_pipeline.py                              # validate + remediate loop only
+    python scripts/run_modal_audio_pipeline.py                              # db+stt validate only
     python scripts/run_modal_audio_pipeline.py --generate                   # include generation step first
-    python scripts/run_modal_audio_pipeline.py --start-book mat             # NT only
-    python scripts/run_modal_audio_pipeline.py --max-rounds 3               # stop after 3 remediation rounds
-    python scripts/run_modal_audio_pipeline.py --min-severity critical      # only fix critical faults
-    python scripts/run_modal_audio_pipeline.py --dry-run                    # preview modal commands, don't run
+    python scripts/run_modal_audio_pipeline.py --start-book mat --end-book mat
+    python scripts/run_modal_audio_pipeline.py --mode db                    # skip STT (faster)
+    python scripts/run_modal_audio_pipeline.py --dry-run                    # preview commands, don't run
 """
 
 import argparse
@@ -95,15 +95,17 @@ def step_generate(version: str, voice_alias: str, start_book: Optional[str],
 
 
 def step_validate(version: str, voice_alias: str, start_book: Optional[str],
-                  end_book: Optional[str], faults_path: str, dry_run: bool) -> int:
+                  end_book: Optional[str], faults_path: str, mode: str,
+                  dry_run: bool) -> int:
     print("\n" + "=" * 60)
-    print("🔍 STEP: Validate")
+    print(f"🔍 STEP: Validate ({mode.upper()} mode)")
     print("=" * 60)
     args = [
         "modal/modal_validate_tts.py",
         f"--version={version}",
         f"--voice-alias={voice_alias}",
         f"--output={faults_path}",
+        f"--mode={mode}",
     ]
     if start_book:
         args.append(f"--start-book={start_book}")
@@ -113,7 +115,8 @@ def step_validate(version: str, voice_alias: str, start_book: Optional[str],
 
 
 def step_remediate(faults_path: str, version: str, voice_alias: str,
-                   min_severity: str, use_turbo: bool, dry_run: bool) -> int:
+                   min_severity: str, use_turbo: bool, chunk_size: int,
+                   dry_run: bool) -> int:
     print("\n" + "=" * 60)
     print("🔧 STEP: Remediate")
     print("=" * 60)
@@ -123,6 +126,7 @@ def step_remediate(faults_path: str, version: str, voice_alias: str,
         f"--version={version}",
         f"--voice-alias={voice_alias}",
         f"--min-severity={min_severity}",
+        f"--chunk-size={chunk_size}",
     ]
     if not use_turbo:
         args.append("--no-use-turbo")
@@ -144,10 +148,9 @@ def main():
                         help="Run generation step first")
     parser.add_argument("--skip-existing", action="store_true",
                         help="Skip already-generated chapters")
-    parser.add_argument("--min-severity",  default="major",
-                        choices=["minor", "major", "critical"])
-    parser.add_argument("--max-rounds",    type=int, default=5,
-                        help="Max validate→remediate cycles (default: 5)")
+    parser.add_argument("--mode",          default="both",
+                        choices=["db", "stt", "both"],
+                        help="Validation mode: db=timestamps only, stt=Whisper only, both=merged (default: both)")
     parser.add_argument("--faults-path",   default="faults.json")
     parser.add_argument("--no-use-turbo",       action="store_true",
                         help="Use full Chatterbox model (slower, respects cfg_weight/exaggeration)")
@@ -165,8 +168,7 @@ def main():
     print(f"📖 Bible Audio Pipeline")
     print(f"   Version      : {args.version}  voice={args.voice_alias}")
     print(f"   Scope        : {scope}")
-    print(f"   Min severity : {args.min_severity}")
-    print(f"   Max rounds   : {args.max_rounds}")
+    print(f"   Validate mode: {args.mode}")
     print(f"   Turbo model  : {not args.no_use_turbo}")
     print(
         f"   Exaggeration : {args.exaggeration}  cfg_weight={args.cfg_weight}  chunk_size={args.chunk_size}")
@@ -183,36 +185,19 @@ def main():
             print(f"\n❌ Generation failed (exit {rc}). Aborting.")
             sys.exit(rc)
 
-    # --- Steps 2-3: Validate → Remediate loop ---
-    for round_num in range(1, args.max_rounds + 1):
-        print(f"\n{'─' * 60}")
-        print(f"🔁 Round {round_num}/{args.max_rounds}")
+    # --- Step 2: Validate ---
+    rc = step_validate(args.version, args.voice_alias, args.start_book,
+                       args.end_book, args.faults_path, args.mode, args.dry_run)
+    if rc != 0:
+        print(f"\n❌ Validation failed (exit {rc}). Aborting.")
+        sys.exit(rc)
 
-        rc = step_validate(args.version, args.voice_alias, args.start_book,
-                           args.end_book, args.faults_path, args.dry_run)
-        if rc != 0:
-            print(f"\n❌ Validation failed (exit {rc}). Aborting.")
-            sys.exit(rc)
-
-        counts = count_faults_by_severity(args.faults_path)
-        print_fault_summary(counts, round_num)
-
-        if not has_faults_above(counts, args.min_severity):
-            print(
-                f"\n✅ No {args.min_severity}+ faults remaining. Pipeline complete!")
-            break
-
-        rc = step_remediate(args.faults_path, args.version, args.voice_alias,
-                            args.min_severity, not args.no_use_turbo, args.dry_run)
-        if rc != 0:
-            print(f"\n❌ Remediation failed (exit {rc}). Aborting.")
-            sys.exit(rc)
-    else:
-        print(
-            f"\n⚠️  Reached max rounds ({args.max_rounds}). Some faults may remain.")
-        counts = count_faults_by_severity(args.faults_path)
-        print_fault_summary(counts)
-        sys.exit(1)
+    counts = count_faults_by_severity(args.faults_path)
+    print_fault_summary(counts)
+    print(
+        f"\n💾 Faults saved to {args.faults_path} — review and remediate manually:")
+    print(
+        f"   modal run modal/modal_remediate.py --faults-path {args.faults_path} --min-severity major --no-use-turbo --chunk-size {args.chunk_size}")
 
 
 if __name__ == "__main__":

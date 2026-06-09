@@ -43,6 +43,18 @@ image = (
     .add_local_file("scripts/validate_audio_stt.py", remote_path="/app/validate_audio_stt.py")
 )
 
+gpu_image = (
+    modal.Image.from_registry(
+        "nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04",
+        add_python="3.10",
+    )
+    .apt_install("ffmpeg")
+    .pip_install_from_requirements("requirements.txt")
+    .pip_install("faster-whisper", "transformers", "bitsandbytes", "accelerate")
+    .add_local_dir("src", remote_path="/app/src")
+    .add_local_file("scripts/validate_audio_stt.py", remote_path="/app/validate_audio_stt.py")
+)
+
 app = modal.App("bible-audio-validate", image=image)
 
 # ---------------------------------------------------------------------------
@@ -124,6 +136,82 @@ def validate_book(
 
 
 # ---------------------------------------------------------------------------
+# STT validation — GPU, faster-whisper
+# ---------------------------------------------------------------------------
+
+@app.function(
+    gpu="a10g",
+    image=gpu_image,
+    volumes={
+        VOLUME_DATA_PATH:  data_volume,
+        VOLUME_AUDIO_PATH: audio_volume,
+    },
+    secrets=[modal.Secret.from_name("hf-token")],
+    timeout=3600,
+)
+def validate_book_stt(
+    book_id:        str,
+    version:        str = "web",
+    voice_alias:    str = "marcus",
+    wer_threshold:  float = 0.15,
+    model_size:     str = "base",
+    use_llm_judge:  bool = False,
+) -> list:
+    """STT validation: transcribe audio with Whisper on GPU, detect hallucinations."""
+    import sys
+    sys.path.insert(0, "/app")
+    os.chdir("/app")
+
+    os.environ["BASE_DATA_PATH"] = VOLUME_DATA_PATH
+    os.environ["AUDIO_STORAGE_PATH"] = VOLUME_AUDIO_PATH
+
+    from validate_audio_stt import get_book_chapters, process_chapter
+    import validate_audio_stt as _v
+
+    _v.get_db_path = lambda ver, alias: (
+        f"{VOLUME_DATA_PATH}/{ver}/{alias}/audio_timestamps.db"
+    )
+
+    def _get_verse_texts(ver, bk, ch):
+        import sqlite3
+        bible_db = f"{VOLUME_DATA_PATH}/{ver}/bible.db"
+        if not os.path.exists(bible_db):
+            return {}
+        conn = sqlite3.connect(bible_db)
+        rows = conn.execute(
+            "SELECT book_id, chapter_num, verse_num, text FROM verses "
+            "WHERE book_id=? AND chapter_num=?", (bk, ch)
+        ).fetchall()
+        conn.close()
+        return {f"{r[0]}.{r[1]}.{r[2]}": r[3] for r in rows}
+
+    _v.get_verse_texts = _get_verse_texts
+
+    chapters = get_book_chapters(version, voice_alias, book_id)
+    if not chapters:
+        print(f"⏭️  {book_id}: no chapters in DB")
+        return []
+
+    issues = []
+    for chapter in chapters:
+        result = process_chapter(
+            version=version, voice_alias=voice_alias,
+            book_id=book_id, chapter=chapter,
+            mode="stt", model_size=model_size,
+            threshold=wer_threshold, gap_threshold_ms=600,
+            min_word_dur_ms=20, report_only=True, verbose=False,
+            use_llm_judge=use_llm_judge,
+        )
+        if not result.get("skipped"):
+            for issue in result.get("issues", []):
+                issue["source"] = "stt"
+            issues.extend(result.get("issues", []))
+
+    print(f"{'✅' if not issues else '⚠️ '} {book_id} STT: {len(issues)} issue(s) across {len(chapters)} chapters")
+    return issues
+
+
+# ---------------------------------------------------------------------------
 # Local entrypoint
 # ---------------------------------------------------------------------------
 
@@ -133,13 +221,15 @@ def main(
     voice_alias:   str = "marcus",
     start_book:    Optional[str] = None,
     end_book:      Optional[str] = None,
-    mode:          str = "db",
-    wer_threshold: float = 0.05,
-    gap_threshold: int = 600,
-    min_word_dur:  int = 20,
-    model_size:    str = "base",
-    output:        str = "faults.json",
-    dry_run:       bool = False,
+    mode:              str = "db",
+    wer_threshold:     float = 0.05,
+    stt_wer_threshold: float = 0.15,
+    gap_threshold:     int = 600,
+    min_word_dur:      int = 20,
+    model_size:        str = "base",
+    use_llm_judge:     bool = False,
+    output:            str = "faults.json",
+    dry_run:           bool = False,
 ):
     sys.path.insert(0, ".")
     from src.books import get_books
@@ -156,8 +246,9 @@ def main(
     else:
         books = all_books
 
-    print(f"\n🔍 Bible Audio Validation — {mode.upper()} mode")
+    print(f"\n🔍 Bible Audio Validation")
     print(f"   Version    : {version}  voice={voice_alias}")
+    print(f"   Mode       : {mode}")
     print(f"   Books      : {len(books)}  ({books[0]} → {books[-1]})")
     print(f"   Output     : {output}\n")
 
@@ -166,15 +257,49 @@ def main(
             print(f"  {b}")
         return
 
-    # Fan out — one Modal container per book
-    results = list(validate_book.starmap([
-        (b, version, voice_alias, mode, wer_threshold,
-         gap_threshold, min_word_dur, model_size)
-        for b in books
-    ]))
+    all_issues = []
 
-    # Flatten and group by chapter (faults.json format)
-    all_issues = [issue for book_issues in results for issue in book_issues]
+    # --- DB mode ---
+    if mode in ("db", "both"):
+        print("📋 Running DB validation...")
+        db_results = list(validate_book.starmap([
+            (b, version, voice_alias, "db", wer_threshold,
+             gap_threshold, min_word_dur, model_size)
+            for b in books
+        ]))
+        for issue in (i for book in db_results for i in book):
+            issue.setdefault("source", "db")
+            all_issues.append(issue)
+        print(f"   DB faults: {len(all_issues)}")
+
+    # --- STT mode ---
+    if mode in ("stt", "both"):
+        print("🎧 Running STT validation (GPU)...")
+        stt_results = list(validate_book_stt.starmap([
+            (b, version, voice_alias, stt_wer_threshold, model_size, use_llm_judge)
+            for b in books
+        ]))
+        stt_issues = [i for book in stt_results for i in book]
+        # Merge: if verse already flagged by DB, tag source as "both"
+        db_refs = {i["verse_ref"] for i in all_issues}
+        for issue in stt_issues:
+            if issue["verse_ref"] in db_refs:
+                for existing in all_issues:
+                    if existing["verse_ref"] == issue["verse_ref"]:
+                        existing["source"] = "both"
+                        existing["stt_detail"] = issue["detail"]
+                        existing["severity"] = max(
+                            existing["severity"], issue["severity"],
+                            key=lambda s: {"critical": 3,
+                                           "major": 2, "minor": 1}.get(s, 0)
+                        )
+                        break
+            else:
+                all_issues.append(issue)
+        print(
+            f"   STT-only faults: {sum(1 for i in all_issues if i.get('source') == 'stt')}")
+        print(
+            f"   Both faults    : {sum(1 for i in all_issues if i.get('source') == 'both')}")
 
     chapters_map = {}
     for issue in all_issues:
@@ -190,14 +315,18 @@ def main(
                 "file_path": issue["file_path"],
                 "verses":    [],
             }
-        chapters_map[key]["verses"].append({
+        verse_entry = {
             "ref":       ref,
             "verse_num": verse_num,
             "start_ms":  issue["start_ms"],
             "end_ms":    issue["end_ms"],
             "severity":  issue["severity"],
+            "source":    issue.get("source", "db"),
             "detail":    issue["detail"],
-        })
+        }
+        if "stt_detail" in issue:
+            verse_entry["stt_detail"] = issue["stt_detail"]
+        chapters_map[key]["verses"].append(verse_entry)
 
     faults = list(chapters_map.values())
 
@@ -206,18 +335,24 @@ def main(
         json.dump(faults, f, indent=2)
     print(f"\n💾 Saved {len(faults)} faulty chapters → {output}")
 
-    print(
-        f"▶️  Run remediation: modal run modal/modal_remediate.py --faults-path {output} --min-severity major")
-
-    # Summary
     by_severity = {}
+    by_source = {}
     for issue in all_issues:
         s = issue.get("severity", "unknown")
+        src = issue.get("source", "db")
         by_severity[s] = by_severity.get(s, 0) + 1
+        by_source[src] = by_source.get(src, 0) + 1
 
     print(f"\n{'='*50}")
     print(f"📊 {len(all_issues)} total issues across {len(faults)} chapters")
+    print(f"   By severity:")
     for sev in ("critical", "major", "minor"):
         if sev in by_severity:
-            print(f"   {sev:8s}: {by_severity[sev]}")
+            print(f"     {sev:8s}: {by_severity[sev]}")
+    if mode == "both":
+        print(f"   By source:")
+        for src in ("db", "stt", "both"):
+            if src in by_source:
+                print(f"     {src:8s}: {by_source[src]}")
     print(f"{'='*50}")
+    print(f"💾 {output} — review manually to decide what to remediate")

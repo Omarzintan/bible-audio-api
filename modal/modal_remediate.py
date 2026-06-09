@@ -228,6 +228,7 @@ def remediate_chapter(
     dry_run:           bool = False,
     skip_alignment:    bool = False,
     use_turbo:         bool = True,
+    chunk_size:        int = 120,
 ) -> dict:
     """
     1. Find which sentence-level chunks contain the faulty verses.
@@ -269,9 +270,11 @@ def remediate_chapter(
         return {"status": "skipped", "book_id": book_id, "chapter": chapter, "reason": f"DB not found: {db_path}"}
 
     conn = sqlite3.connect(db_path)
+    _vref_prefix = f"{book_id}.{chapter}."
     word_rows = conn.execute(
         "SELECT word, start_ms, end_ms FROM word_timestamps "
-        "WHERE verse_ref LIKE ? ORDER BY verse_ref, word_index",
+        "WHERE verse_ref LIKE ? "
+        f"ORDER BY CAST(substr(verse_ref, {len(_vref_prefix) + 1}) AS INTEGER), word_index",
         (f"{book_id}.{chapter}.%",),
     ).fetchall()
     file_path_row = conn.execute(
@@ -295,7 +298,7 @@ def remediate_chapter(
 
     # --- 3. Find which chunks need regeneration ---
     faulty_chunks = find_faulty_chunks(
-        verse_texts, faulty_verse_nums, word_rows)
+        verse_texts, faulty_verse_nums, word_rows, chunk_size=chunk_size)
     if not faulty_chunks:
         return {"status": "skipped", "book_id": book_id, "chapter": chapter, "reason": "could not locate faulty chunks in word timeline"}
 
@@ -333,7 +336,7 @@ def remediate_chapter(
 
         # Generate each sentence in the chunk separately (same as original pipeline)
         wav_parts = [model.generate(sub, **gen_kwargs)
-                     for sub in _chunk_text(chunk_text)]
+                     for sub in _chunk_text(chunk_text, chunk_size=chunk_size)]
         wav = torch.cat(wav_parts, dim=-1)
 
         buf = io.BytesIO()
@@ -447,6 +450,7 @@ def main(
     dry_run:           bool = False,
     skip_alignment:    bool = False,
     use_turbo:         bool = True,
+    chunk_size:        int = 120,
     limit:             int = 0,          # 0 = no limit
 ):
     """
@@ -500,6 +504,7 @@ def main(
             dry_run,
             skip_alignment,
             use_turbo,
+            chunk_size,
         )
         for fault in filtered
     ]
