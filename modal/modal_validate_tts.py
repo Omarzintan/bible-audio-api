@@ -3,8 +3,8 @@ Modal-based Bible audio validation pipeline.
 
 Fans out DB-mode validation across all books in parallel. Each container
 reads from the bible-data volume (audio_timestamps.db + bible.db) and
-returns a list of issues. The local entrypoint collects results, writes
-faults.json to the data volume, and saves a local copy.
+returns a list of issues. The local entrypoint collects results and upserts
+them into faults.db for review.
 
 Usage:
     modal run modal/modal_validate_tts.py                          # full WEB Bible, DB mode
@@ -14,10 +14,10 @@ Usage:
     modal run modal/modal_validate_tts.py --dry-run                # list books only
 """
 
-import json
 import modal
 import os
 import sys
+from datetime import datetime, timezone
 from typing import Optional
 
 # ---------------------------------------------------------------------------
@@ -228,11 +228,14 @@ def main(
     min_word_dur:      int = 20,
     model_size:        str = "base",
     use_llm_judge:     bool = False,
-    output:            str = "faults.json",
+    faults_db:         str = "faults.db",
     dry_run:           bool = False,
 ):
     sys.path.insert(0, ".")
+    sys.path.insert(0, os.path.join(
+        os.path.dirname(__file__), "..", "scripts"))
     from src.books import get_books
+    import faults_db as fdb
 
     all_books = get_books(version)
 
@@ -250,7 +253,7 @@ def main(
     print(f"   Version    : {version}  voice={voice_alias}")
     print(f"   Mode       : {mode}")
     print(f"   Books      : {len(books)}  ({books[0]} → {books[-1]})")
-    print(f"   Output     : {output}\n")
+    print(f"   Faults DB  : {faults_db}\n")
 
     if dry_run:
         for b in books:
@@ -330,10 +333,11 @@ def main(
 
     faults = list(chapters_map.values())
 
-    # Save locally
-    with open(output, "w") as f:
-        json.dump(faults, f, indent=2)
-    print(f"\n💾 Saved {len(faults)} faulty chapters → {output}")
+    # Save to faults DB (upserts — preserves review status)
+    run_id = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    written = fdb.upsert_faults(faults_db, run_id, faults)
+    print(
+        f"\n💾 Upserted {written} fault(s) into {faults_db}  (run_id={run_id})")
 
     by_severity = {}
     by_source = {}
