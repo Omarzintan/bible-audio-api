@@ -359,4 +359,4 @@ def main(
             if src in by_source:
                 print(f"     {src:8s}: {by_source[src]}")
     print(f"{'='*50}")
-    print(f"💾 {output} — review manually to decide what to remediate")
+    print(f"💾 {faults_db} — run `python scripts/faults_db.py review` to triage")

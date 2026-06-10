@@ -248,3 +248,115 @@ def summary(db_path: str) -> Dict[str, Any]:
     for row in rows:
         result.setdefault(row["status"], {})[row["severity"]] = row["n"]
     return result
+
+
+def review_interactive(db_path: str, min_severity: Optional[str] = None):
+    """Page through pending faults and mark each as verified, dismissed, or skip.
+
+    Commands:
+        v / verify  — mark verified (will be picked up by modal_remediate.py)
+        d / dismiss — mark dismissed (false positive, won't be re-queued)
+        s / skip    — leave as pending, move on
+        q / quit    — stop and show summary
+    """
+    _rank = {"critical": 3, "major": 2, "minor": 1}
+    rows = query_faults(db_path, ["pending"])
+    if min_severity:
+        min_rank = _rank.get(min_severity, 1)
+        rows = [r for r in rows if _rank.get(r["severity"], 1) >= min_rank]
+
+    if not rows:
+        print("✅ No pending faults to review.")
+        return
+
+    total = len(rows)
+    verified = skipped = dismissed = 0
+
+    print(f"\n📋 {total} pending fault(s)  "
+          f"[v]erify  [d]ismiss  [s]kip  [q]uit\n")
+
+    for i, row in enumerate(rows, 1):
+        print(f"{'─' * 60}")
+        print(f"[{i}/{total}]  {row['verse_ref']}"
+              f"  severity={row['severity']}  source={row['source']}")
+        if row["wer"] is not None:
+            print(f"  WER    : {row['wer']:.3f}")
+        if row["detail"]:
+            print(f"  Detail : {row['detail']}")
+        if row["stt_detail"]:
+            print(f"  STT    : {row['stt_detail']}")
+        print()
+
+        while True:
+            choice = input("  > ").strip().lower()
+            if choice in ("v", "verify"):
+                mark_status(db_path, row["book"], row["chapter"],
+                            row["verse_ref"], row["source"], "verified")
+                print("  ✅ Verified")
+                verified += 1
+                break
+            elif choice in ("d", "dismiss"):
+                mark_status(db_path, row["book"], row["chapter"],
+                            row["verse_ref"], row["source"], "dismissed",
+                            note="dismissed during review")
+                print("  🚫 Dismissed")
+                dismissed += 1
+                break
+            elif choice in ("s", "skip", ""):
+                skipped += 1
+                break
+            elif choice in ("q", "quit"):
+                print(f"\n⏹  Stopped at {i}/{total}.")
+                _print_review_summary(verified, skipped, dismissed)
+                return
+            else:
+                print("  Unknown command. Use v / d / s / q.")
+
+    print(f"\n✅ Review complete.")
+    _print_review_summary(verified, skipped, dismissed)
+
+
+def _print_review_summary(verified: int, skipped: int, dismissed: int):
+    print(f"   Verified : {verified}")
+    print(f"   Skipped  : {skipped}")
+    print(f"   Dismissed: {dismissed}")
+    if verified:
+        print(f"\n▶  Run remediation:  modal run modal/modal_remediate.py")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    import argparse as _ap
+    import sys as _sys
+
+    _parser = _ap.ArgumentParser(description="faults.db CLI")
+    _sub = _parser.add_subparsers(dest="cmd")
+
+    _r = _sub.add_parser("review", help="Interactively review pending faults")
+    _r.add_argument("db", nargs="?", default="faults.db")
+    _r.add_argument("--min-severity", default=None,
+                    choices=["minor", "major", "critical"])
+
+    _s = _sub.add_parser(
+        "summary", help="Print fault counts by status/severity")
+    _s.add_argument("db", nargs="?", default="faults.db")
+
+    _args = _parser.parse_args()
+
+    if _args.cmd == "review":
+        review_interactive(_args.db, _args.min_severity)
+    elif _args.cmd == "summary":
+        _result = summary(_args.db)
+        print(f"\n📊 {_args.db}")
+        for _status, _sevs in sorted(_result.items()):
+            _total = sum(_sevs.values())
+            _detail = "  ".join(
+                f"{sev}={n}" for sev, n in sorted(_sevs.items()))
+            print(f"   {_status:12s}: {_total:4d}  ({_detail})")
+        print()
+    else:
+        _parser.print_help()
+        _sys.exit(1)

@@ -76,6 +76,91 @@ python generate_bible.py --version web --tts-backend kokoro \
 | `--max-concurrent` | `2` | Max parallel chapters |
 | `--dry-run` | off | Print plan, do not generate |
 
+## Modal Pipeline (GPU — full Bible)
+
+Full-Bible generation, validation, and remediation run on [Modal](https://modal.com) GPU containers. The workflow is a four-stage loop:
+
+```
+generate → validate → review → remediate → (repeat validate…)
+```
+
+### 1. Generate
+
+```bash
+# Full WEB Bible (default voice: marcus)
+modal run modal/modal_generate_chatterbox.py
+
+# Specific book range
+modal run modal/modal_generate_chatterbox.py --start-book mat --end-book rev
+
+# Skip already-generated chapters
+modal run modal/modal_generate_chatterbox.py --skip-existing
+
+# Use full model instead of Turbo (slower, more expressive)
+modal run modal/modal_generate_chatterbox.py --no-use-turbo
+```
+
+### 2. Validate
+
+Runs Whisper STT and/or DB timestamp checks across all books in parallel. Results are upserted into `faults.db`.
+
+```bash
+# DB timestamp checks only (fast, no GPU)
+modal run modal/modal_validate_tts.py --mode db
+
+# STT + DB (thorough — uses GPU Whisper)
+modal run modal/modal_validate_tts.py --mode both
+
+# New Testament only
+modal run modal/modal_validate_tts.py --start-book mat
+
+# Preview which books would be scanned
+modal run modal/modal_validate_tts.py --dry-run
+```
+
+### 3. Review
+
+Page through pending faults locally and mark each as `verified` (queued for remediation) or `dismissed` (false positive).
+
+```bash
+# Interactive review of all pending faults
+python scripts/faults_db.py review
+
+# Only show major/critical faults
+python scripts/faults_db.py review --min-severity major
+
+# Quick overview of fault counts by status/severity
+python scripts/faults_db.py summary
+```
+
+Commands during review: **`v`** verify · **`d`** dismiss · **`s`** skip · **`q`** quit
+
+### 4. Remediate
+
+Re-generates entire chapters for all `verified` faults, re-runs forced alignment, updates the timestamps DB, and marks each fault as `remediated`.
+
+```bash
+# Remediate all verified faults
+modal run modal/modal_remediate.py
+
+# Dry run — shows which chapters would be regenerated
+modal run modal/modal_remediate.py --dry-run
+
+# Only critical/major faults
+modal run modal/modal_remediate.py --min-severity major
+
+# Include unreviewed faults (skips human review gate)
+modal run modal/modal_remediate.py --include-pending
+
+# One-off: target a single chapter
+modal run modal/modal_remediate.py --book mat --chapter 5
+```
+
+> **Before first remediation**, upload the local timestamps DB to the Modal data volume:
+> ```bash
+> modal run modal/modal_remediate.py::upload_data
+> ```
+
 ## TTS Backends
 
 | | ElevenLabs | Kokoro-ONNX |
