@@ -59,3 +59,4 @@ modal_verify_audio.txt
 
 *.onnx
 *.bin
+faults_report.md

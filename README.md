@@ -131,6 +131,12 @@ python scripts/faults_db.py review --min-severity major
 
 # Quick overview of fault counts by status/severity
 python scripts/faults_db.py summary
+
+# Dump all faults to a Markdown table (stdout)
+python scripts/faults_db.py report
+
+# Save to a file, filtered to pending major/critical only
+python scripts/faults_db.py report --status pending --min-severity major --output faults_report.md
 ```
 
 Commands during review: **`v`** verify · **`d`** dismiss · **`s`** skip · **`q`** quit

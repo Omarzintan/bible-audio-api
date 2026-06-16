@@ -324,6 +324,49 @@ def _print_review_summary(verified: int, skipped: int, dismissed: int):
         print(f"\n▶  Run remediation:  modal run modal/modal_remediate.py")
 
 
+def report_markdown(db_path: str, status: Optional[str] = None,
+                    min_severity: Optional[str] = None) -> str:
+    """Return a Markdown report of faults, optionally filtered by status/severity."""
+    _rank = {"critical": 3, "major": 2, "minor": 1}
+    statuses = [status] if status else ["pending", "verified", "dismissed", "remediated"]
+    rows = query_faults(db_path, statuses)
+
+    if min_severity:
+        min_rank = _rank.get(min_severity, 1)
+        rows = [r for r in rows if _rank.get(r["severity"], 1) >= min_rank]
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    lines = [
+        f"# Fault Report — {now}",
+        f"",
+        f"**DB**: `{db_path}`  ",
+        f"**Filter**: status={status or 'all'}  severity>={min_severity or 'minor'}  ",
+        f"**Total**: {len(rows)} fault(s)",
+        f"",
+    ]
+
+    if not rows:
+        lines.append("_No faults matched the filter._")
+        return "\n".join(lines)
+
+    lines += [
+        "| Book | Ch | Verse | Severity | Source | Status | WER | Detail |",
+        "|------|----|-------|----------|--------|--------|-----|--------|",
+    ]
+    for r in rows:
+        wer = f"{r['wer']:.3f}" if r["wer"] is not None else ""
+        detail = (r["detail"] or "").replace("|", "\\|")
+        if len(detail) > 80:
+            detail = detail[:77] + "..."
+        lines.append(
+            f"| {r['book']} | {r['chapter']} | {r['verse_ref']} "
+            f"| {r['severity']} | {r['source']} | {r['status']} "
+            f"| {wer} | {detail} |"
+        )
+
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -344,6 +387,16 @@ if __name__ == "__main__":
         "summary", help="Print fault counts by status/severity")
     _s.add_argument("db", nargs="?", default="faults.db")
 
+    _rp = _sub.add_parser("report", help="Dump faults to a Markdown table")
+    _rp.add_argument("db", nargs="?", default="faults.db")
+    _rp.add_argument("--status", default=None,
+                     choices=["pending", "verified", "dismissed", "remediated"],
+                     help="Filter by status (default: all)")
+    _rp.add_argument("--min-severity", default=None,
+                     choices=["minor", "major", "critical"])
+    _rp.add_argument("--output", default=None,
+                     help="Write to a file instead of stdout")
+
     _args = _parser.parse_args()
 
     if _args.cmd == "review":
@@ -357,6 +410,14 @@ if __name__ == "__main__":
                 f"{sev}={n}" for sev, n in sorted(_sevs.items()))
             print(f"   {_status:12s}: {_total:4d}  ({_detail})")
         print()
+    elif _args.cmd == "report":
+        _md = report_markdown(_args.db, _args.status, _args.min_severity)
+        if _args.output:
+            with open(_args.output, "w") as _f:
+                _f.write(_md + "\n")
+            print(f"📄 Report written to {_args.output}")
+        else:
+            print(_md)
     else:
         _parser.print_help()
         _sys.exit(1)
