@@ -304,7 +304,12 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
 
     detail = f"chapter WER={wer:.3f}"
     if llm_result:
-        detail += f"  LLM={llm_score:.2f}" if llm_score is not None else "  LLM=err"
+        if llm_score is not None:
+            detail += f"  LLM={llm_score:.2f}"
+        elif "skipped" in (llm_result.get("note") or ""):
+            detail += "  LLM=skip"
+        else:
+            detail += "  LLM=err"
         if llm_flags:
             detail += f"  flags={llm_flags}"
         if llm_result.get("note"):

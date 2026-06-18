@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from typing import Any, Dict
 
 from src.llm_judge.base import LLMJudgeBackend
@@ -63,19 +64,38 @@ class GeminiFlashJudgeBackend(LLMJudgeBackend):
             transcript=transcript,
         )
 
-        response = client.models.generate_content(
-            model=self.model,
-            contents=user_msg,
-            config=types.GenerateContentConfig(
-                system_instruction=_SYSTEM_PROMPT,
-            ),
-        )
-        reply = response.text.strip()
+        _retry_delays = [20, 45]
+        last_err = None
 
-        try:
-            m = re.search(r'\{.*\}', reply, re.DOTALL)
-            if m:
-                return json.loads(m.group())
-        except Exception:
-            pass
-        return {"score": None, "flags": [], "note": f"parse error: {reply[:80]}"}
+        for attempt in range(1 + len(_retry_delays)):
+            if attempt > 0:
+                delay = _retry_delays[attempt - 1]
+                print(f"    ⏳ Gemini unavailable — retrying in {delay}s "
+                      f"(attempt {attempt + 1}/{1 + len(_retry_delays)})...")
+                time.sleep(delay)
+            try:
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=user_msg,
+                    config=types.GenerateContentConfig(
+                        system_instruction=_SYSTEM_PROMPT,
+                    ),
+                )
+                reply = response.text.strip()
+                try:
+                    m = re.search(r'\{.*\}', reply, re.DOTALL)
+                    if m:
+                        return json.loads(m.group())
+                except Exception:
+                    pass
+                return {"score": None, "flags": [], "note": f"parse error: {reply[:80]}"}
+            except Exception as e:
+                status = getattr(e, 'status_code', None)
+                if status in (429, 503) and attempt < len(_retry_delays):
+                    last_err = e
+                    continue
+                last_err = e
+                break
+
+        print(f"    ⚠️  Gemini judge skipped after retries: {last_err}")
+        return {"score": None, "flags": [], "note": "LLM unavailable — skipped"}
