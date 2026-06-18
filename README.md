@@ -102,7 +102,7 @@ modal run modal/modal_generate_chatterbox.py --no-use-turbo
 
 ### 2. Validate
 
-Runs Whisper STT and/or DB timestamp checks across all books in parallel. Results are upserted into `faults.db`.
+Runs STT and/or DB timestamp checks across all books in parallel. Results are upserted into `faults.db`.
 
 ```bash
 # DB timestamp checks only (fast, no GPU)
@@ -116,7 +116,22 @@ modal run modal/modal_validate_tts.py --start-book mat
 
 # Preview which books would be scanned
 modal run modal/modal_validate_tts.py --dry-run
+
+# Use ElevenLabs Scribe for STT (API-based, no GPU needed for transcription)
+modal run modal/modal_validate_tts.py --mode stt --stt-backend elevenlabs
+
+# Add Gemini Flash LLM judge for semantic scoring on top of WER
+modal run modal/modal_validate_tts.py --mode stt --stt-backend elevenlabs --llm-judge gemini
+
+# Single book with full LLM judging
+modal run modal/modal_validate_tts.py --mode stt --start-book mat --end-book mat \
+  --stt-backend elevenlabs --llm-judge gemini
 ```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--stt-backend` | `whisper` | `whisper` (local GPU) or `elevenlabs` (API — requires `ELEVENLABS_API_KEY`) |
+| `--llm-judge` | `none` | `none`, `gemma` (local GPU), or `gemini` (API — requires `GEMINI_API_KEY`) |
 
 ### 3. Review
 

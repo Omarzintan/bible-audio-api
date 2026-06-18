@@ -16,13 +16,15 @@ Usage:
   python scripts/validate_audio_stt.py --version web --voice-id marcus --book gen --report-only
 """
 
-import argparse
-import json
-import os
-import re
-import sqlite3
-import sys
 from typing import Dict, List, Optional, Tuple
+import sqlite3
+import re
+import json
+import argparse
+from src.stt.base import STTBackend
+from src.llm_judge.base import LLMJudgeBackend
+import os
+import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -232,114 +234,9 @@ def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
 
 
 # ---------------------------------------------------------------------------
-# STT mode — transcribe audio with Whisper, compare to bible text
+# STT mode — audio transcription and LLM judging via pluggable backends
+# (see src/stt/ and src/llm_judge/ for implementations)
 # ---------------------------------------------------------------------------
-
-_whisper_model_cache: Dict[str, object] = {}
-_llm_judge_cache:    Dict[str, object] = {}
-
-_LLM_MODEL_ID = "google/gemma-4-12B-it"
-
-
-def _get_llm_judge():
-    """Load Gemma 4 12B-it once per container (4-bit quantised, ~6 GB VRAM)."""
-    if "model" not in _llm_judge_cache:
-        from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
-        quant = BitsAndBytesConfig(load_in_4bit=True)
-        tokenizer = AutoTokenizer.from_pretrained(_LLM_MODEL_ID)
-        model = AutoModelForCausalLM.from_pretrained(
-            _LLM_MODEL_ID,
-            quantization_config=quant,
-            device_map="auto",
-        )
-        model.eval()
-        _llm_judge_cache["tokenizer"] = tokenizer
-        _llm_judge_cache["model"] = model
-    return _llm_judge_cache["model"], _llm_judge_cache["tokenizer"]
-
-
-def llm_judge_chapter(expected_text: str, transcript: str) -> dict:
-    """Ask Gemma 4 12B to semantically score transcript vs expected chapter text."""
-    import json
-    import re
-    model, tokenizer = _get_llm_judge()
-
-    # Truncate to avoid overwhelming the model on very long chapters
-    exp_words = expected_text.split()
-    tr_words = transcript.split()
-    exp_trunc = " ".join(exp_words[:600])
-    tr_trunc = " ".join(tr_words[:600])
-
-    user_msg = (
-        "You are a Bible audio quality checker. "
-        "Compare the EXPECTED chapter text to the TRANSCRIPT from speech recognition.\n\n"
-        f"EXPECTED:\n{exp_trunc}\n\n"
-        f"TRANSCRIPT:\n{tr_trunc}\n\n"
-        "Reply with ONLY a single JSON object — no explanation, no markdown:\n"
-        '{"score": <0.0-1.0>, "flags": <list of TRUNCATED|HALLUCINATED|REPEATED>, "note": <one sentence>}\n\n'
-        "Score guide: 1.0=perfect, 0.85+=minor name spelling diffs ok, "
-        "below 0.7=significant issues. Missing content → TRUNCATED. "
-        "Extra wrong content → HALLUCINATED. Looping phrases → REPEATED."
-    )
-
-    messages = [{"role": "user", "content": user_msg}]
-    formatted = tokenizer.apply_chat_template(
-        messages, add_generation_prompt=True, tokenize=False
-    )
-    inputs = tokenizer(formatted, return_tensors="pt").to(model.device)
-    input_ids = inputs["input_ids"]
-    prompt_len = input_ids.shape[1]
-
-    with __import__("torch").no_grad():
-        out = model.generate(
-            input_ids,
-            attention_mask=inputs["attention_mask"],
-            max_new_tokens=150,
-            do_sample=False,
-            pad_token_id=tokenizer.eos_token_id,
-        )
-    reply = tokenizer.decode(
-        out[0][prompt_len:], skip_special_tokens=True
-    ).strip()
-
-    try:
-        # Greedy match — find the outermost {...} block
-        m = re.search(r'\{.*\}', reply, re.DOTALL)
-        if m:
-            return json.loads(m.group())
-    except Exception:
-        pass
-    return {"score": None, "flags": [], "note": f"parse error: {reply[:80]}"}
-
-
-def _get_whisper_model(model_size: str):
-    """Return a cached WhisperModel, loading it once per model_size."""
-    if model_size not in _whisper_model_cache:
-        from faster_whisper import WhisperModel
-        try:
-            import ctranslate2
-            _device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
-        except Exception:
-            _device = "cpu"
-        _compute = "float16" if _device == "cuda" else "int8"
-        _whisper_model_cache[model_size] = WhisperModel(
-            model_size, device=_device, compute_type=_compute)
-    return _whisper_model_cache[model_size]
-
-
-def transcribe_chapter_audio(audio_path: str, model_size: str) -> List[Tuple[float, float, str]]:
-    """Run faster-whisper; return list of (start_s, end_s, word)."""
-    model = _get_whisper_model(model_size)
-    segments, _ = model.transcribe(
-        audio_path,
-        word_timestamps=True,
-        condition_on_previous_text=False,
-    )
-    return [
-        (w.start, w.end, w.word.strip())
-        for seg in segments if seg.words
-        for w in seg.words
-    ]
 
 
 def collect_verse_words(whisper_words: List[Tuple[float, float, str]],
@@ -354,9 +251,9 @@ def collect_verse_words(whisper_words: List[Tuple[float, float, str]],
 
 def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
                       audio_path: str, verse_texts: Dict[str, str],
-                      model_size: str, threshold: float, verbose: bool,
+                      stt_backend: STTBackend, threshold: float, verbose: bool,
                       report_only: bool,
-                      use_llm_judge: bool = False) -> List[Issue]:
+                      judge_backend: Optional[LLMJudgeBackend] = None) -> List[Issue]:
     """
     Chapter-level STT check: transcribe the full chapter audio and compare
     against concatenated verse texts. Does not depend on verse timestamps,
@@ -364,7 +261,7 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
     Returns at most one issue per chapter (flagged as verse .0).
     """
     print(f"  🎧 Transcribing {book_id}.{chapter}...")
-    whisper_words = transcribe_chapter_audio(audio_path, model_size)
+    whisper_words = stt_backend.transcribe(audio_path)
     full_transcript = " ".join(w for (_, _, w) in whisper_words)
 
     # Strip chapter announcement headers Whisper picks up from the audio
@@ -385,18 +282,31 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
     wer = compute_wer(full_expected, full_transcript)
 
     llm_result = None
-    if use_llm_judge:
+    if judge_backend is not None:
         print(f"  🤖 LLM judging {book_id}.{chapter}...")
-        llm_result = llm_judge_chapter(full_expected, full_transcript)
+        llm_result = judge_backend.judge(full_expected, full_transcript)
 
     llm_score = llm_result.get("score") if llm_result else None
-    flagged = wer > threshold or (llm_score is not None and llm_score < 0.76)
+    llm_flags = list(llm_result.get("flags", [])) if llm_result else []
+
+    if llm_result:
+        note_lower = (llm_result.get("note") or "").lower()
+        if not llm_flags:
+            if any(w in note_lower for w in ("repeat", "loop", "again")):
+                llm_flags.append("REPEATED")
+            if any(w in note_lower for w in ("hallucin", "insert", "extra word", "wrong word", "incorrect word", "added")):
+                llm_flags.append("HALLUCINATED")
+            if any(w in note_lower for w in ("truncat", "missing", "omit", "absent")):
+                llm_flags.append("TRUNCATED")
+
+    flagged = wer > threshold or (
+        llm_score is not None and llm_score < 0.85) or bool(llm_flags)
 
     detail = f"chapter WER={wer:.3f}"
     if llm_result:
         detail += f"  LLM={llm_score:.2f}" if llm_score is not None else "  LLM=err"
-        if llm_result.get("flags"):
-            detail += f"  flags={llm_result['flags']}"
+        if llm_flags:
+            detail += f"  flags={llm_flags}"
         if llm_result.get("note"):
             detail += f"  ({llm_result['note']})"
 
@@ -406,9 +316,9 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
     if not flagged:
         return []
 
-    if wer > 0.5 or (llm_score is not None and llm_score < 0.3):
+    if wer > 0.5 or (llm_score is not None and llm_score < 0.5):
         severity = "critical"
-    elif wer > 0.2 or (llm_score is not None and llm_score < 0.5):
+    elif wer > 0.2 or (llm_score is not None and llm_score < 0.7):
         severity = "major"
     else:
         severity = "minor"
@@ -433,9 +343,11 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
 # ---------------------------------------------------------------------------
 
 def process_chapter(version: str, voice_alias: str, book_id: str, chapter: int,
-                    mode: str, model_size: str, threshold: float, gap_threshold_ms: int,
+                    mode: str, threshold: float, gap_threshold_ms: int,
                     min_word_dur_ms: int, report_only: bool, verbose: bool,
-                    use_llm_judge: bool = False, log=None) -> dict:
+                    stt_backend: Optional[STTBackend] = None,
+                    judge_backend: Optional[LLMJudgeBackend] = None,
+                    log=None) -> dict:
     db_path = get_db_path(version, voice_alias)
     if not os.path.exists(db_path):
         return {"skipped": True, "reason": f"DB not found: {db_path}"}
@@ -467,8 +379,8 @@ def process_chapter(version: str, voice_alias: str, book_id: str, chapter: int,
                 f"  ⚠️  Audio not found: {audio_path}", file=log or sys.stdout)
         else:
             issues += check_chapter_stt(conn, book_id, chapter, audio_path,
-                                        verse_texts, model_size, threshold,
-                                        verbose, report_only, use_llm_judge)
+                                        verse_texts, stt_backend, threshold,
+                                        verbose, report_only, judge_backend)
 
     if not report_only:
         conn.commit()
@@ -539,7 +451,13 @@ def main():
     parser.add_argument("--min-word-dur", type=int, default=20,
                         help="Min word duration ms; below = alignment failure (default: 20)")
     parser.add_argument("--model-size", default="base",
-                        help="Whisper model size (stt/full mode only)")
+                        help="Whisper model size: base, small, medium, large-v3 (stt/full mode only)")
+    parser.add_argument("--stt-backend", default="whisper",
+                        choices=["whisper", "elevenlabs"],
+                        help="STT backend (default: whisper). elevenlabs requires ELEVENLABS_API_KEY.")
+    parser.add_argument("--llm-judge", default="none",
+                        choices=["none", "gemma", "gemini"],
+                        help="LLM judge: none (skip), gemma (local GPU), gemini (API, requires GEMINI_API_KEY)")
     parser.add_argument("--report-only", action="store_true",
                         help="Skip DB writes")
     parser.add_argument("--verbose", action="store_true",
@@ -549,6 +467,22 @@ def main():
     args = parser.parse_args()
 
     voice_alias = args.voice_id or "default"
+
+    stt_backend = None
+    judge_backend = None
+    if args.mode in ("stt", "full"):
+        if args.stt_backend == "whisper":
+            from src.stt.whisper import WhisperSTTBackend
+            stt_backend = WhisperSTTBackend(model_size=args.model_size)
+        elif args.stt_backend == "elevenlabs":
+            from src.stt.elevenlabs import ElevenLabsSTTBackend
+            stt_backend = ElevenLabsSTTBackend()
+        if args.llm_judge == "gemma":
+            from src.llm_judge.gemma import GemmaJudgeBackend
+            judge_backend = GemmaJudgeBackend()
+        elif args.llm_judge == "gemini":
+            from src.llm_judge.gemini import GeminiFlashJudgeBackend
+            judge_backend = GeminiFlashJudgeBackend()
 
     if args.full_bible:
         books = get_all_books(args.version, voice_alias)
@@ -571,10 +505,12 @@ def main():
             result = process_chapter(
                 version=args.version, voice_alias=voice_alias,
                 book_id=book_id, chapter=chapter,
-                mode=args.mode, model_size=args.model_size,
+                mode=args.mode,
                 threshold=args.wer_threshold, gap_threshold_ms=args.gap_threshold,
                 min_word_dur_ms=args.min_word_dur,
                 report_only=args.report_only, verbose=args.verbose,
+                stt_backend=stt_backend,
+                judge_backend=judge_backend,
                 log=sys.stderr if args.output == 'json' else None,
             )
 

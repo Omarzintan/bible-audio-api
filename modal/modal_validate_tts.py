@@ -50,7 +50,8 @@ gpu_image = (
     )
     .apt_install("ffmpeg")
     .pip_install_from_requirements("requirements.txt")
-    .pip_install("faster-whisper", "transformers", "bitsandbytes", "accelerate")
+    .pip_install("faster-whisper", "transformers", "bitsandbytes", "accelerate",
+                 "google-genai")
     .add_local_dir("src", remote_path="/app/src")
     .add_local_file("scripts/validate_audio_stt.py", remote_path="/app/validate_audio_stt.py")
 )
@@ -123,7 +124,7 @@ def validate_book(
         result = process_chapter(
             version=version, voice_alias=voice_alias,
             book_id=book_id, chapter=chapter,
-            mode=mode, model_size=model_size,
+            mode=mode,
             threshold=wer_threshold, gap_threshold_ms=gap_threshold,
             min_word_dur_ms=min_word_dur,
             report_only=True, verbose=False,
@@ -146,7 +147,9 @@ def validate_book(
         VOLUME_DATA_PATH:  data_volume,
         VOLUME_AUDIO_PATH: audio_volume,
     },
-    secrets=[modal.Secret.from_name("hf-token")],
+    secrets=[modal.Secret.from_name("hf-token"),
+             modal.Secret.from_name("gemini-api"),
+             modal.Secret.from_name("elevenlabs")],
     timeout=3600,
 )
 def validate_book_stt(
@@ -155,7 +158,8 @@ def validate_book_stt(
     voice_alias:    str = "marcus",
     wer_threshold:  float = 0.15,
     model_size:     str = "base",
-    use_llm_judge:  bool = False,
+    llm_judge:      str = "none",
+    stt_backend:    str = "whisper",
 ) -> list:
     """STT validation: transcribe audio with Whisper on GPU, detect hallucinations."""
     import sys
@@ -166,6 +170,7 @@ def validate_book_stt(
     os.environ["AUDIO_STORAGE_PATH"] = VOLUME_AUDIO_PATH
 
     from validate_audio_stt import get_book_chapters, process_chapter
+    from src.stt.whisper import WhisperSTTBackend
     import validate_audio_stt as _v
 
     _v.get_db_path = lambda ver, alias: (
@@ -187,6 +192,20 @@ def validate_book_stt(
 
     _v.get_verse_texts = _get_verse_texts
 
+    if stt_backend == "elevenlabs":
+        from src.stt.elevenlabs import ElevenLabsSTTBackend
+        _stt = ElevenLabsSTTBackend()
+    else:
+        _stt = WhisperSTTBackend(model_size=model_size)
+
+    judge_backend = None
+    if llm_judge == "gemma":
+        from src.llm_judge.gemma import GemmaJudgeBackend
+        judge_backend = GemmaJudgeBackend()
+    elif llm_judge == "gemini":
+        from src.llm_judge.gemini import GeminiFlashJudgeBackend
+        judge_backend = GeminiFlashJudgeBackend()
+
     chapters = get_book_chapters(version, voice_alias, book_id)
     if not chapters:
         print(f"⏭️  {book_id}: no chapters in DB")
@@ -197,10 +216,11 @@ def validate_book_stt(
         result = process_chapter(
             version=version, voice_alias=voice_alias,
             book_id=book_id, chapter=chapter,
-            mode="stt", model_size=model_size,
+            mode="stt",
             threshold=wer_threshold, gap_threshold_ms=600,
             min_word_dur_ms=20, report_only=True, verbose=False,
-            use_llm_judge=use_llm_judge,
+            stt_backend=_stt,
+            judge_backend=judge_backend,
         )
         if not result.get("skipped"):
             for issue in result.get("issues", []):
@@ -227,7 +247,8 @@ def main(
     gap_threshold:     int = 600,
     min_word_dur:      int = 20,
     model_size:        str = "base",
-    use_llm_judge:     bool = False,
+    llm_judge:         str = "none",
+    stt_backend:       str = "whisper",
     faults_db:         str = "faults.db",
     dry_run:           bool = False,
 ):
@@ -279,7 +300,8 @@ def main(
     if mode in ("stt", "both"):
         print("🎧 Running STT validation (GPU)...")
         stt_results = list(validate_book_stt.starmap([
-            (b, version, voice_alias, stt_wer_threshold, model_size, use_llm_judge)
+            (b, version, voice_alias, stt_wer_threshold,
+             model_size, llm_judge, stt_backend)
             for b in books
         ]))
         stt_issues = [i for book in stt_results for i in book]
