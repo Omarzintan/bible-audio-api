@@ -325,22 +325,27 @@ def _print_review_summary(verified: int, skipped: int, dismissed: int):
 
 
 def report_markdown(db_path: str, status: Optional[str] = None,
-                    min_severity: Optional[str] = None) -> str:
-    """Return a Markdown report of faults, optionally filtered by status/severity."""
+                    min_severity: Optional[str] = None,
+                    source: Optional[str] = None) -> str:
+    """Return a Markdown report of faults, optionally filtered by status/severity/source."""
     _rank = {"critical": 3, "major": 2, "minor": 1}
-    statuses = [status] if status else ["pending", "verified", "dismissed", "remediated"]
+    statuses = [status] if status else [
+        "pending", "verified", "dismissed", "remediated"]
     rows = query_faults(db_path, statuses)
 
     if min_severity:
         min_rank = _rank.get(min_severity, 1)
         rows = [r for r in rows if _rank.get(r["severity"], 1) >= min_rank]
 
+    if source:
+        rows = [r for r in rows if r["source"] == source]
+
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
         f"# Fault Report — {now}",
         f"",
         f"**DB**: `{db_path}`  ",
-        f"**Filter**: status={status or 'all'}  severity>={min_severity or 'minor'}  ",
+        f"**Filter**: status={status or 'all'}  severity>={min_severity or 'minor'}  source={source or 'all'}  ",
         f"**Total**: {len(rows)} fault(s)",
         f"",
     ]
@@ -390,12 +395,16 @@ if __name__ == "__main__":
     _rp = _sub.add_parser("report", help="Dump faults to a Markdown table")
     _rp.add_argument("db", nargs="?", default="faults.db")
     _rp.add_argument("--status", default=None,
-                     choices=["pending", "verified", "dismissed", "remediated"],
+                     choices=["pending", "verified",
+                              "dismissed", "remediated"],
                      help="Filter by status (default: all)")
     _rp.add_argument("--min-severity", default=None,
                      choices=["minor", "major", "critical"])
+    _rp.add_argument("--source", default=None,
+                     choices=["stt", "db", "both"],
+                     help="Filter by fault source (default: all)")
     _rp.add_argument("--output", default=None,
-                     help="Write to a file instead of stdout")
+                     help="Write to a file instead of stdout (auto-named when --source is set)")
 
     _args = _parser.parse_args()
 
@@ -411,11 +420,15 @@ if __name__ == "__main__":
             print(f"   {_status:12s}: {_total:4d}  ({_detail})")
         print()
     elif _args.cmd == "report":
-        _md = report_markdown(_args.db, _args.status, _args.min_severity)
-        if _args.output:
-            with open(_args.output, "w") as _f:
+        _md = report_markdown(_args.db, _args.status,
+                              _args.min_severity, _args.source)
+        _out = _args.output
+        if _out is None and _args.source:
+            _out = f"faults_report_{_args.source}.md"
+        if _out:
+            with open(_out, "w") as _f:
                 _f.write(_md + "\n")
-            print(f"📄 Report written to {_args.output}")
+            print(f"📄 Report written to {_out}")
         else:
             print(_md)
     else:
