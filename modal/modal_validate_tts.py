@@ -192,6 +192,20 @@ def validate_book_stt(
 
     _v.get_verse_texts = _get_verse_texts
 
+    def _get_book_title(ver, bk):
+        import sqlite3
+        bible_db = f"{VOLUME_DATA_PATH}/{ver}/bible.db"
+        if not os.path.exists(bible_db):
+            return None
+        conn = sqlite3.connect(bible_db)
+        row = conn.execute(
+            "SELECT short_title, title FROM books WHERE id=?", (bk,)
+        ).fetchone()
+        conn.close()
+        return (row[0] or row[1]) if row else None
+
+    _v.get_book_title = _get_book_title
+
     if stt_backend == "elevenlabs":
         from src.stt.elevenlabs import ElevenLabsSTTBackend
         _stt = ElevenLabsSTTBackend()

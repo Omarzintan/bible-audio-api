@@ -77,6 +77,19 @@ def get_verse_texts(version: str, book_id: str, chapter: int) -> Dict[str, str]:
     return {f"{r[0]}.{r[1]}.{r[2]}": r[3] for r in rows}
 
 
+def get_book_title(version: str, book_id: str) -> Optional[str]:
+    """Return the book's short_title (or title) from bible.db, or None."""
+    bible_db = f"data/{version}/bible.db"
+    if not os.path.exists(bible_db):
+        return None
+    conn = sqlite3.connect(bible_db)
+    row = conn.execute(
+        "SELECT short_title, title FROM books WHERE id=?", (book_id,)
+    ).fetchone()
+    conn.close()
+    return (row[0] or row[1]) if row else None
+
+
 def save_verse_qa(conn: sqlite3.Connection, verse_ref: str,
                   transcript: str, wer: float, threshold: float):
     conn.execute(
@@ -253,7 +266,8 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
                       audio_path: str, verse_texts: Dict[str, str],
                       stt_backend: STTBackend, threshold: float, verbose: bool,
                       report_only: bool,
-                      judge_backend: Optional[LLMJudgeBackend] = None) -> List[Issue]:
+                      judge_backend: Optional[LLMJudgeBackend] = None,
+                      book_title: Optional[str] = None) -> List[Issue]:
     """
     Chapter-level STT check: transcribe the full chapter audio and compare
     against concatenated verse texts. Does not depend on verse timestamps,
@@ -264,12 +278,6 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
     whisper_words = stt_backend.transcribe(audio_path)
     full_transcript = " ".join(w for (_, _, w) in whisper_words)
 
-    # Strip chapter announcement headers Whisper picks up from the audio
-    # e.g. "Matthew, chapter 5." / "Matthew Chapter 18,"
-    full_transcript = re.sub(
-        r'^\w+,?\s+[Cc]hapter\s+\d+[.,]?\s*', '', full_transcript
-    ).strip()
-
     verse_rows = load_chapter_verse_rows(conn, book_id, chapter)
     if not verse_rows:
         return []
@@ -278,6 +286,9 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
         verse_texts.keys(), key=lambda r: int(r.split(".")[-1]))
     full_expected = " ".join(
         verse_texts[ref] for ref in sorted_refs if ref in verse_texts)
+
+    if book_title:
+        full_expected = f"{book_title}, Chapter {chapter}. " + full_expected
 
     wer = compute_wer(full_expected, full_transcript)
 
@@ -383,9 +394,11 @@ def process_chapter(version: str, voice_alias: str, book_id: str, chapter: int,
             print(
                 f"  ⚠️  Audio not found: {audio_path}", file=log or sys.stdout)
         else:
+            book_title = get_book_title(version, book_id)
             issues += check_chapter_stt(conn, book_id, chapter, audio_path,
                                         verse_texts, stt_backend, threshold,
-                                        verbose, report_only, judge_backend)
+                                        verbose, report_only, judge_backend,
+                                        book_title=book_title)
 
     if not report_only:
         conn.commit()
