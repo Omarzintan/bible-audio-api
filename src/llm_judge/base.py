@@ -15,9 +15,10 @@ class LLMJudgeBackend(ABC):
 
         Returns:
             {
-                "score": float,        # 0.0–1.0; 1.0=perfect, <0.7=significant issues
-                "flags": list[str],    # subset of TRUNCATED | HALLUCINATED | REPEATED
-                "note":  str,          # one sentence describing the main issue
+                "outcome": str,        # "ok" | "parse_error" | "unavailable"
+                "score":   float,      # 0.0–1.0; 1.0=perfect, <0.7=significant issues
+                "flags":   list[str],  # subset of TRUNCATED | HALLUCINATED | REPEATED
+                "note":    str,        # one sentence describing the main issue
             }
 
         Prompt construction and model interaction are the responsibility

@@ -41,7 +41,7 @@ class GemmaJudgeBackend(LLMJudgeBackend):
         model, tokenizer = self._load()
 
         exp_trunc = " ".join(expected_text.split()[:_MAX_WORDS])
-        tr_trunc  = " ".join(transcript.split()[:_MAX_WORDS])
+        tr_trunc = " ".join(transcript.split()[:_MAX_WORDS])
 
         user_msg = (
             "You are a Bible audio quality checker. "
@@ -77,7 +77,9 @@ class GemmaJudgeBackend(LLMJudgeBackend):
         try:
             m = re.search(r'\{.*\}', reply, re.DOTALL)
             if m:
-                return json.loads(m.group())
+                result = json.loads(m.group())
+                result.setdefault("outcome", "ok")
+                return result
         except Exception:
             pass
-        return {"score": None, "flags": [], "note": f"parse error: {reply[:80]}"}
+        return {"outcome": "parse_error", "score": None, "flags": [], "note": f"parse error: {reply[:80]}"}

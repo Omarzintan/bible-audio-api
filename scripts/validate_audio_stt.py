@@ -16,6 +16,7 @@ Usage:
   python scripts/validate_audio_stt.py --version web --voice-id marcus --book gen --report-only
 """
 
+from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 import sqlite3
 import re
@@ -77,6 +78,7 @@ def get_verse_texts(version: str, book_id: str, chapter: int) -> Dict[str, str]:
     return {f"{r[0]}.{r[1]}.{r[2]}": r[3] for r in rows}
 
 
+@lru_cache(maxsize=None)
 def get_book_title(version: str, book_id: str) -> Optional[str]:
     """Return the book's short_title (or title) from bible.db, or None."""
     bible_db = f"data/{version}/bible.db"
@@ -301,23 +303,21 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
     llm_flags = list(llm_result.get("flags", [])) if llm_result else []
 
     if llm_result:
-        note_lower = (llm_result.get("note") or "").lower()
-        if not llm_flags:
-            if any(w in note_lower for w in ("repeat", "loop", "again")):
-                llm_flags.append("REPEATED")
-            if any(w in note_lower for w in ("hallucin", "insert", "extra word", "wrong word", "incorrect word", "added")):
-                llm_flags.append("HALLUCINATED")
-            if any(w in note_lower for w in ("truncat", "missing", "omit", "absent")):
-                llm_flags.append("TRUNCATED")
+        outcome = llm_result.get("outcome", "ok")
+        if outcome == "unavailable" and not llm_flags:
+            llm_flags.append("LLM_SKIP")
+        elif outcome == "parse_error" and not llm_flags:
+            llm_flags.append("LLM_ERR")
+        elif llm_score is not None and llm_score < 0.85 and not llm_flags:
+            llm_flags.append("QUALITY_FAIL")
 
-    flagged = wer > threshold or (
-        llm_score is not None and llm_score < 0.85) or bool(llm_flags)
+    flagged = wer > threshold or bool(llm_flags)
 
     detail = f"chapter WER={wer:.3f}"
     if llm_result:
         if llm_score is not None:
             detail += f"  LLM={llm_score:.2f}"
-        elif "skipped" in (llm_result.get("note") or ""):
+        elif outcome == "unavailable":
             detail += "  LLM=skip"
         else:
             detail += "  LLM=err"

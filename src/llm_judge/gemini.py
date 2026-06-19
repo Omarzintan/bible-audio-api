@@ -85,10 +85,12 @@ class GeminiFlashJudgeBackend(LLMJudgeBackend):
                 try:
                     m = re.search(r'\{.*\}', reply, re.DOTALL)
                     if m:
-                        return json.loads(m.group())
+                        result = json.loads(m.group())
+                        result.setdefault("outcome", "ok")
+                        return result
                 except Exception:
                     pass
-                return {"score": None, "flags": [], "note": f"parse error: {reply[:80]}"}
+                return {"outcome": "parse_error", "score": None, "flags": [], "note": f"parse error: {reply[:80]}"}
             except Exception as e:
                 status = getattr(e, 'status_code', None)
                 if status in (429, 503) and attempt < len(_retry_delays):
@@ -98,4 +100,4 @@ class GeminiFlashJudgeBackend(LLMJudgeBackend):
                 break
 
         print(f"    ⚠️  Gemini judge skipped after retries: {last_err}")
-        return {"score": None, "flags": [], "note": "LLM unavailable — skipped"}
+        return {"outcome": "unavailable", "score": None, "flags": [], "note": "LLM unavailable — skipped"}
