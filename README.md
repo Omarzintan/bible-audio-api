@@ -126,6 +126,11 @@ modal run modal/modal_validate_tts.py --mode stt --stt-backend elevenlabs --llm-
 # Single book with full LLM judging
 modal run modal/modal_validate_tts.py --mode stt --start-book mat --end-book mat \
   --stt-backend elevenlabs --llm-judge gemini
+
+# Re-run STT transcription + LLM judge only for chapters where the LLM was
+# previously skipped due to API errors (avoids re-transcribing the whole Bible)
+modal run modal/modal_validate_tts.py::rerun_skips --dry-run   # preview chapters
+modal run modal/modal_validate_tts.py::rerun_skips             # re-transcribe + re-judge
 ```
 
 | Flag | Default | Description |
@@ -152,6 +157,14 @@ python scripts/faults_db.py report
 
 # Save to a file, filtered to pending major/critical only
 python scripts/faults_db.py report --status pending --min-severity major --output faults_report.md
+
+# Filter by source (auto-names file: faults_report_stt.md)
+python scripts/faults_db.py report --source stt
+python scripts/faults_db.py report --source db
+
+# Re-run LLM judge for chapters where it was skipped due to API errors
+# Chapters that pass are auto-dismissed; failures are updated with real scores
+python scripts/faults_db.py rerun-skips
 ```
 
 Commands during review: **`v`** verify · **`d`** dismiss · **`s`** skip · **`q`** quit

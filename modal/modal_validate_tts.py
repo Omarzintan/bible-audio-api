@@ -153,13 +153,14 @@ def validate_book(
     timeout=3600,
 )
 def validate_book_stt(
-    book_id:        str,
-    version:        str = "web",
-    voice_alias:    str = "marcus",
-    wer_threshold:  float = 0.15,
-    model_size:     str = "base",
-    llm_judge:      str = "none",
-    stt_backend:    str = "whisper",
+    book_id:         str,
+    version:         str = "web",
+    voice_alias:     str = "marcus",
+    wer_threshold:   float = 0.15,
+    model_size:      str = "base",
+    llm_judge:       str = "none",
+    stt_backend:     str = "whisper",
+    chapters_filter: str = "",
 ) -> list:
     """STT validation: transcribe audio with Whisper on GPU, detect hallucinations."""
     import sys
@@ -225,6 +226,10 @@ def validate_book_stt(
         print(f"⏭️  {book_id}: no chapters in DB")
         return []
 
+    if chapters_filter:
+        only = {int(c) for c in chapters_filter.split(",") if c.strip()}
+        chapters = [c for c in chapters if c in only]
+
     issues = []
     for chapter in chapters:
         result = process_chapter(
@@ -246,8 +251,122 @@ def validate_book_stt(
 
 
 # ---------------------------------------------------------------------------
-# Local entrypoint
+# Local entrypoints
 # ---------------------------------------------------------------------------
+
+@app.local_entrypoint()
+def rerun_skips(
+    version:     str = "web",
+    voice_alias: str = "marcus",
+    llm_judge:   str = "gemini",
+    stt_backend: str = "elevenlabs",
+    faults_db:   str = "faults.db",
+    dry_run:     bool = False,
+):
+    """Re-run STT + LLM judge for all chapters that previously got LLM_SKIP."""
+    sys.path.insert(0, ".")
+    sys.path.insert(0, os.path.join(
+        os.path.dirname(__file__), "..", "scripts"))
+    import sqlite3
+    import faults_db as fdb
+
+    if not os.path.exists(faults_db):
+        print(f"❌ {faults_db} not found")
+        return
+
+    conn = sqlite3.connect(faults_db)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        "SELECT book, chapter FROM faults WHERE llm_flags LIKE '%LLM_SKIP%'"
+        " AND status NOT IN ('dismissed', 'remediated')"
+    ).fetchall()
+    conn.close()
+
+    if not rows:
+        print("✅ No LLM_SKIP faults found in faults.db")
+        return
+
+    by_book: dict = {}
+    for row in rows:
+        by_book.setdefault(row["book"], set()).add(row["chapter"])
+
+    print(
+        f"\n🔁 Rerunning STT+LLM for {len(rows)} chapter(s) across {len(by_book)} book(s):")
+    for book_id, chaps in sorted(by_book.items()):
+        print(f"   {book_id}: chapters {sorted(chaps)}")
+
+    if dry_run:
+        return
+
+    all_issues = []
+    stt_results = list(validate_book_stt.starmap([
+        (book_id, version, voice_alias, 0.15, "base",
+         llm_judge, stt_backend,
+         ",".join(str(c) for c in sorted(chaps)))
+        for book_id, chaps in sorted(by_book.items())
+    ]))
+    for issues in stt_results:
+        for issue in issues:
+            issue["source"] = "stt"
+        all_issues.extend(issues)
+
+    chapters_map = {}
+    for issue in all_issues:
+        ref = issue["verse_ref"]
+        parts = ref.split(".")
+        book_id, chapter_num = parts[0], int(parts[1])
+        key = f"{book_id}.{chapter_num}"
+        if key not in chapters_map:
+            chapters_map[key] = {
+                "book":      book_id,
+                "chapter":   chapter_num,
+                "file_path": issue["file_path"],
+                "verses":    [],
+            }
+        verse_entry = {
+            "ref":      issue["verse_ref"],
+            "verse_num": int(parts[2]),
+            "start_ms": issue["start_ms"],
+            "end_ms":   issue["end_ms"],
+            "severity": issue["severity"],
+            "source":   issue.get("source", "stt"),
+            "detail":   issue["detail"],
+        }
+        if "expected" in issue:
+            verse_entry["expected"] = issue["expected"]
+        if "actual" in issue:
+            verse_entry["actual"] = issue["actual"]
+        chapters_map[key]["verses"].append(verse_entry)
+
+    from datetime import datetime, timezone
+    run_id = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    written = fdb.upsert_faults(faults_db, run_id, list(chapters_map.values()))
+    print(f"\n💾 Upserted {written} fault(s)  (run_id={run_id})")
+
+    # Auto-dismiss LLM_SKIP rows for chapters that came back clean
+    faulted = {(i["verse_ref"].split(".")[0], int(i["verse_ref"].split(".")[1]))
+               for i in all_issues}
+    dismissed = 0
+    conn = sqlite3.connect(faults_db)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for book_id, chaps in by_book.items():
+        for chap in chaps:
+            if (book_id, chap) not in faulted:
+                cur = conn.execute(
+                    """UPDATE faults SET status='dismissed',
+                              reviewer_note='LLM clean on rerun', reviewed_at=?
+                        WHERE book=? AND chapter=? AND llm_flags LIKE '%LLM_SKIP%'
+                          AND status != 'dismissed'""",
+                    (now_iso, book_id, chap),
+                )
+                dismissed += cur.rowcount
+    conn.commit()
+    conn.close()
+
+    print(f"   Chapters retried  : {len(rows)}")
+    print(f"   Still faulted     : {len(all_issues)}")
+    print(f"   Auto-dismissed    : {dismissed}  (LLM clean on rerun)")
+
 
 @app.local_entrypoint()
 def main(
@@ -365,6 +484,10 @@ def main(
         }
         if "stt_detail" in issue:
             verse_entry["stt_detail"] = issue["stt_detail"]
+        if "expected" in issue:
+            verse_entry["expected"] = issue["expected"]
+        if "actual" in issue:
+            verse_entry["actual"] = issue["actual"]
         chapters_map[key]["verses"].append(verse_entry)
 
     faults = list(chapters_map.values())

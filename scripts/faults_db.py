@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS faults (
     llm_flags       TEXT,
     detail          TEXT,
     stt_detail      TEXT,
+    expected_text   TEXT,
+    actual_text     TEXT,
     status          TEXT    NOT NULL DEFAULT 'pending',
     reviewer_note   TEXT,
     detected_at     TEXT    NOT NULL,
@@ -42,6 +44,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS faults_key
     ON faults (book, chapter, verse_ref, source);
 """
 
+_MIGRATIONS = [
+    "ALTER TABLE faults ADD COLUMN expected_text TEXT",
+    "ALTER TABLE faults ADD COLUMN actual_text TEXT",
+]
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -51,6 +58,11 @@ def _connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
+    for migration in _MIGRATIONS:
+        try:
+            conn.execute(migration)
+        except sqlite3.OperationalError:
+            pass
     conn.commit()
     return conn
 
@@ -109,20 +121,22 @@ def upsert_faults(db_path: str, run_id: str,
                 INSERT INTO faults
                     (run_id, book, chapter, verse_ref, source, severity,
                      file_path, start_ms, end_ms, wer, llm_score, llm_flags,
-                     detail, stt_detail, detected_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     detail, stt_detail, expected_text, actual_text, detected_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT (book, chapter, verse_ref, source) DO UPDATE SET
-                    run_id      = excluded.run_id,
-                    severity    = excluded.severity,
-                    file_path   = excluded.file_path,
-                    start_ms    = excluded.start_ms,
-                    end_ms      = excluded.end_ms,
-                    wer         = excluded.wer,
-                    llm_score   = excluded.llm_score,
-                    llm_flags   = excluded.llm_flags,
-                    detail      = excluded.detail,
-                    stt_detail  = excluded.stt_detail,
-                    detected_at = excluded.detected_at
+                    run_id        = excluded.run_id,
+                    severity      = excluded.severity,
+                    file_path     = excluded.file_path,
+                    start_ms      = excluded.start_ms,
+                    end_ms        = excluded.end_ms,
+                    wer           = excluded.wer,
+                    llm_score     = excluded.llm_score,
+                    llm_flags     = excluded.llm_flags,
+                    detail        = excluded.detail,
+                    stt_detail    = excluded.stt_detail,
+                    expected_text = excluded.expected_text,
+                    actual_text   = excluded.actual_text,
+                    detected_at   = excluded.detected_at
                 """,
                 (
                     run_id, book, chapter_num,
@@ -131,6 +145,7 @@ def upsert_faults(db_path: str, run_id: str,
                     wer, llm_score,
                     json.dumps(llm_flags) if llm_flags else None,
                     detail, verse.get("stt_detail"),
+                    verse.get("expected"), verse.get("actual"),
                     now,
                 ),
             )
@@ -139,6 +154,103 @@ def upsert_faults(db_path: str, run_id: str,
     conn.commit()
     conn.close()
     return written
+
+
+def rerun_llm_skips(db_path: str, judge_backend) -> Dict[str, int]:
+    """Re-run the LLM judge for all LLM_SKIP faults that have stored transcripts.
+
+    - If the judge returns clean (score >= 0.85, no flags): auto-dismisses the fault.
+    - Otherwise: updates llm_score, llm_flags, severity, detail in-place.
+
+    Returns counts: {"retried", "resolved", "still_flagged", "no_text"}.
+    """
+    conn = _connect(db_path)
+    rows = conn.execute(
+        "SELECT * FROM faults WHERE llm_flags LIKE '%LLM_SKIP%'"
+        " AND status NOT IN ('dismissed', 'remediated')"
+    ).fetchall()
+    conn.close()
+
+    stats = {"retried": 0, "resolved": 0, "still_flagged": 0, "no_text": 0}
+    _wer_threshold = 0.15
+    update_conn = _connect(db_path)
+
+    for row in rows:
+        expected = row["expected_text"]
+        actual = row["actual_text"]
+        if not expected or not actual:
+            stats["no_text"] += 1
+            continue
+
+        print(f"  🤖 Re-judging {row['verse_ref']}...")
+        result = judge_backend.judge(expected, actual)
+        stats["retried"] += 1
+
+        outcome = result.get("outcome", "ok")
+        llm_score = result.get("score")
+        llm_flags = list(result.get("flags") or [])
+        note = result.get("note", "")
+
+        if outcome == "unavailable":
+            print(f"    ⚠️  Still unavailable, skipping update")
+            continue
+
+        if outcome == "parse_error" and not llm_flags:
+            llm_flags = ["LLM_ERR"]
+        elif llm_score is not None and llm_score < 0.85 and not llm_flags:
+            llm_flags = ["QUALITY_FAIL"]
+
+        clean = (llm_score is not None and llm_score >= 0.85 and not llm_flags
+                 and (row["wer"] is None or row["wer"] <= _wer_threshold))
+
+        wer = row["wer"]
+        detail = f"chapter WER={wer:.3f}" if wer is not None else "chapter WER=N/A"
+        if llm_score is not None:
+            detail += f"  LLM={llm_score:.2f}"
+        elif outcome == "parse_error":
+            detail += "  LLM=err"
+        if llm_flags:
+            detail += f"  flags={llm_flags}"
+        if note:
+            detail += f"  ({note})"
+
+        if wer is not None and wer > 0.5 or (llm_score is not None and llm_score < 0.5):
+            severity = "critical"
+        elif wer is not None and wer > 0.2 or (llm_score is not None and llm_score < 0.7):
+            severity = "major"
+        else:
+            severity = row["severity"] if clean else "minor"
+
+        if clean:
+            new_status = "dismissed"
+            stats["resolved"] += 1
+            print(f"    ✅ Clean — auto-dismissed")
+        else:
+            new_status = row["status"]
+            stats["still_flagged"] += 1
+            print(f"    ❌ Still flagged ({severity}): {llm_flags}")
+
+        update_conn.execute(
+            """
+            UPDATE faults
+               SET llm_score = ?, llm_flags = ?, detail = ?,
+                   severity = ?, status = ?, detected_at = ?
+             WHERE id = ?
+            """,
+            (
+                llm_score,
+                json.dumps(llm_flags) if llm_flags else None,
+                detail,
+                severity,
+                new_status,
+                datetime.now(timezone.utc).isoformat(),
+                row["id"],
+            ),
+        )
+        update_conn.commit()
+
+    update_conn.close()
+    return stats
 
 
 def mark_status(db_path: str, book: str, chapter: int, verse_ref: str,
@@ -406,6 +518,13 @@ if __name__ == "__main__":
     _rp.add_argument("--output", default=None,
                      help="Write to a file instead of stdout (auto-named when --source is set)")
 
+    _rs = _sub.add_parser("rerun-skips",
+                          help="Re-run LLM judge for all LLM_SKIP faults")
+    _rs.add_argument("db", nargs="?", default="faults.db")
+    _rs.add_argument("--llm-judge", default="gemini",
+                     choices=["gemini"],
+                     help="LLM judge backend to use (default: gemini)")
+
     _args = _parser.parse_args()
 
     if _args.cmd == "review":
@@ -431,6 +550,21 @@ if __name__ == "__main__":
             print(f"📄 Report written to {_out}")
         else:
             print(_md)
+    elif _args.cmd == "rerun-skips":
+        if _args.llm_judge == "gemini":
+            import os as _os
+            _root = _os.path.dirname(
+                _os.path.dirname(_os.path.abspath(__file__)))
+            _sys.path.insert(0, _root)
+            from src.llm_judge.gemini import GeminiFlashJudgeBackend
+            _judge = GeminiFlashJudgeBackend()
+        _stats = rerun_llm_skips(_args.db, _judge)
+        print(f"\n📊 Rerun summary:")
+        print(f"   Retried      : {_stats['retried']}")
+        print(f"   Resolved     : {_stats['resolved']}  (auto-dismissed)")
+        print(f"   Still flagged: {_stats['still_flagged']}")
+        print(
+            f"   No text      : {_stats['no_text']}  (missing transcript, need re-validation)")
     else:
         _parser.print_help()
         _sys.exit(1)
