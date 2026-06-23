@@ -76,13 +76,46 @@ python generate_bible.py --version web --tts-backend kokoro \
 | `--max-concurrent` | `2` | Max parallel chapters |
 | `--dry-run` | off | Print plan, do not generate |
 
-## Modal Pipeline (GPU — full Bible)
+## Modal Pipeline (GPU)
 
-Full-Bible generation, validation, and remediation run on [Modal](https://modal.com) GPU containers. The workflow is a four-stage loop:
+Generation, validation, and remediation run on [Modal](https://modal.com) GPU containers. The workflow is:
 
 ```
-generate → validate → review → remediate → (repeat validate…)
+generate
+  └─ validate (STT + LLM judge)
+       └─ handle skips
+            └─ [review → remediate → confirm fixes → handle skips] × N
+                 └─ until no verified faults remain
 ```
+
+- **generate** — synthesize chapters (full Bible or a book range) with Chatterbox TTS on GPU
+  ```bash
+  modal run modal/modal_generate_chatterbox.py --skip-existing
+  modal run modal/modal_generate_chatterbox.py --start-book mat --end-book rev --skip-existing
+  ```
+
+- **validate** — run STT transcription + LLM semantic judge; results are upserted into `faults.db`
+  ```bash
+  modal run modal/modal_validate_tts.py --mode stt --stt-backend elevenlabs --llm-judge gemini
+  ```
+
+- **handle skips** — re-run the LLM judge for chapters the LLM previously skipped (e.g. due to API errors); transcripts are already stored in `faults.db` so no re-transcription is needed
+  ```bash
+  modal run modal/modal_validate_tts.py::rerun_skips   # re-transcribe + re-judge (no stored transcripts)
+  python scripts/faults_db.py rerun-skips              # LLM-only rerun using stored transcripts
+  ```
+
+- **review** — human manually pages through pending faults, marking each as `verified` (queue for remediation) or `dismissed` (false positive)
+  ```bash
+  python scripts/faults_db.py review --min-severity minor
+  ```
+
+- **remediate** — re-generate full chapters for all `verified` faults, re-run forced alignment, update timestamps DB; then re-validate to confirm fixes
+  ```bash
+  modal run modal/modal_remediate.py::main --dry-run   # preview
+  modal run modal/modal_remediate.py::main             # run
+  modal run modal/modal_validate_tts.py::rerun_remediated  # confirm fixes
+  ```
 
 ### 1. Generate
 

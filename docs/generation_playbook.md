@@ -1,0 +1,68 @@
+# Bible Audio Generation Playbook
+
+A systematic guide to generating, validating, and remediating audio for the entire Bible using the Modal pipeline.
+
+For the full workflow commands see the [Modal Pipeline section in README](../README.md#modal-pipeline-gpu).  
+For book IDs and groupings see [Bible Book Groups](./bible_book_groups.md).
+
+---
+
+## Commands
+
+Replace `{start}` and `{end}` with the book IDs for the group you are working on.
+
+```bash
+# 1. Generate
+modal run modal/modal_generate_chatterbox.py \
+  --start-book {start} --end-book {end} \
+  --skip-existing \
+  --no-use-turbo \
+  --exaggeration 0.4 \
+  --cfg-weight 0.75
+
+# 2. Validate
+modal run modal/modal_validate_tts.py --mode stt --stt-backend elevenlabs --llm-judge gemini --start-book {start} --end-book {end}
+
+# 3. Handle skips
+python scripts/faults_db.py rerun-skips
+
+# ── repeat steps 4–6 until no verified faults remain ────────
+
+# 4. Review
+python scripts/faults_db.py review --min-severity minor
+
+# 5. Remediate
+modal run modal/modal_remediate.py::main --dry-run
+modal run modal/modal_remediate.py::main
+
+# 6. Confirm fixes
+modal run modal/modal_validate_tts.py::rerun_remediated
+
+# ─────────────────────────────────────────────────────────────
+```
+
+> Steps 3–6 operate on all pending/verified faults in `faults.db`. Working one group at a time means they will naturally only affect the current group.
+
+---
+
+## Progress
+
+### Old Testament
+
+| Group | Books | Generated | Validated | Faults resolved |
+|-------|-------|:---------:|:---------:|:---------------:|
+| [Pentateuch](./bible_book_groups.md#pentateuch-5-books) | `gen` → `deu` | - [ ] | - [ ] | - [ ] |
+| [Historical Books](./bible_book_groups.md#historical-books-12-books) | `jos` → `est` | - [ ] | - [ ] | - [ ] |
+| [Wisdom & Poetry](./bible_book_groups.md#wisdom--poetry-5-books) | `job` → `sng` | - [ ] | - [ ] | - [ ] |
+| [Major Prophets](./bible_book_groups.md#major-prophets-5-books) | `isa` → `dan` | - [ ] | - [ ] | - [ ] |
+| [Minor Prophets](./bible_book_groups.md#minor-prophets-12-books) | `hos` → `mal` | - [ ] | - [ ] | - [ ] |
+
+### New Testament
+
+| Group | Books | Generated | Validated | Faults resolved |
+|-------|-------|:---------:|:---------:|:---------------:|
+| [Gospels](./bible_book_groups.md#gospels-4-books) | `mat` → `jhn` | - [x] | - [x] | - [x] |
+| [Historical Narrative](./bible_book_groups.md#historical-narrative-1-book) | `act` | - [x] | - [x] | - [x] |
+| [Pauline Epistles](./bible_book_groups.md#pauline-epistles-13-books) | `rom` → `phm` | - [x] | - [x] | - [x] |
+| [General Epistles](./bible_book_groups.md#general-epistles-8-books) | `heb` → `jud` | - [x] | - [x] | - [x] |
+| [Revelation](./bible_book_groups.md#revelation-1-book) | `rev` | - [x] | - [x] | - [x] |
