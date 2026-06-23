@@ -29,7 +29,7 @@ class ChatterboxTTS(TTSBackend):
         cfg_weight: float = 0.5,
         device: str = "cuda",
         chunk_size: int = 120,
-        use_turbo: bool = True,
+        use_turbo: bool = False,
     ):
         """
         Args:

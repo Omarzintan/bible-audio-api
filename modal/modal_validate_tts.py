@@ -277,7 +277,7 @@ def rerun_skips(
     conn = sqlite3.connect(faults_db)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        "SELECT book, chapter FROM faults WHERE llm_flags LIKE '%LLM_SKIP%'"
+        "SELECT DISTINCT book, chapter FROM faults WHERE llm_flags LIKE '%LLM_SKIP%'"
         " AND status NOT IN ('dismissed', 'remediated')"
     ).fetchall()
     conn.close()
@@ -366,6 +366,132 @@ def rerun_skips(
     print(f"   Chapters retried  : {len(rows)}")
     print(f"   Still faulted     : {len(all_issues)}")
     print(f"   Auto-dismissed    : {dismissed}  (LLM clean on rerun)")
+
+
+@app.local_entrypoint()
+def rerun_remediated(
+    version:     str = "web",
+    voice_alias: str = "marcus",
+    llm_judge:   str = "gemini",
+    stt_backend: str = "elevenlabs",
+    faults_db:   str = "faults.db",
+    dry_run:     bool = False,
+):
+    """Re-run STT + LLM judge for all chapters marked 'remediated' in faults.db."""
+    sys.path.insert(0, ".")
+    sys.path.insert(0, os.path.join(
+        os.path.dirname(__file__), "..", "scripts"))
+    import sqlite3
+    import faults_db as fdb
+    from datetime import datetime, timezone
+
+    if not os.path.exists(faults_db):
+        print(f"❌ {faults_db} not found")
+        return
+
+    conn = sqlite3.connect(faults_db)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        "SELECT DISTINCT book, chapter FROM faults"
+        " WHERE status = 'remediated' AND reviewer_note LIKE 'remediated%'"
+    ).fetchall()
+    conn.close()
+
+    if not rows:
+        print("✅ No remediated chapters found in faults.db")
+        return
+
+    by_book: dict = {}
+    for row in rows:
+        by_book.setdefault(row["book"], set()).add(row["chapter"])
+
+    print(
+        f"\n🔁 Re-validating {len(rows)} remediated chapter(s) across {len(by_book)} book(s):")
+    for book_id, chaps in sorted(by_book.items()):
+        print(f"   {book_id}: chapters {sorted(chaps)}")
+
+    if dry_run:
+        return
+
+    all_issues = []
+    stt_results = list(validate_book_stt.starmap([
+        (book_id, version, voice_alias, 0.15, "base",
+         llm_judge, stt_backend,
+         ",".join(str(c) for c in sorted(chaps)))
+        for book_id, chaps in sorted(by_book.items())
+    ]))
+    for issues in stt_results:
+        for issue in issues:
+            issue["source"] = "stt"
+        all_issues.extend(issues)
+
+    chapters_map = {}
+    for issue in all_issues:
+        ref = issue["verse_ref"]
+        parts = ref.split(".")
+        book_id, chapter_num = parts[0], int(parts[1])
+        key = f"{book_id}.{chapter_num}"
+        if key not in chapters_map:
+            chapters_map[key] = {
+                "book":      book_id,
+                "chapter":   chapter_num,
+                "file_path": issue["file_path"],
+                "verses":    [],
+            }
+        verse_entry = {
+            "ref":       issue["verse_ref"],
+            "verse_num": int(parts[2]),
+            "start_ms":  issue["start_ms"],
+            "end_ms":    issue["end_ms"],
+            "severity":  issue["severity"],
+            "source":    issue.get("source", "stt"),
+            "detail":    issue["detail"],
+        }
+        if "expected" in issue:
+            verse_entry["expected"] = issue["expected"]
+        if "actual" in issue:
+            verse_entry["actual"] = issue["actual"]
+        chapters_map[key]["verses"].append(verse_entry)
+
+    run_id = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    written = fdb.upsert_faults(faults_db, run_id, list(chapters_map.values()))
+    print(f"\n💾 Upserted {written} fault(s)  (run_id={run_id})")
+
+    # Auto-dismiss remediated rows for chapters that came back clean
+    faulted = {(i["verse_ref"].split(".")[0], int(i["verse_ref"].split(".")[1]))
+               for i in all_issues}
+
+    # Reset still-faulted chapters back to pending so they appear in review
+    conn = sqlite3.connect(faults_db)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for book_id, chap in faulted:
+        conn.execute(
+            """UPDATE faults SET status='pending', reviewed_at=?
+                WHERE book=? AND chapter=? AND status='remediated'
+                  AND reviewer_note LIKE 'remediated%'""",
+            (now_iso, book_id, chap),
+        )
+    conn.commit()
+    conn.close()
+    cleared = 0
+    conn = sqlite3.connect(faults_db)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for book_id, chaps in by_book.items():
+        for chap in chaps:
+            if (book_id, chap) not in faulted:
+                cur = conn.execute(
+                    """UPDATE faults SET reviewer_note='confirmed clean after remediation',
+                              reviewed_at=?
+                        WHERE book=? AND chapter=? AND status='remediated'""",
+                    (now_iso, book_id, chap),
+                )
+                cleared += cur.rowcount
+    conn.commit()
+    conn.close()
+
+    print(f"   Chapters re-validated : {len(rows)}")
+    print(f"   Still faulted         : {len(all_issues)}")
+    print(f"   Confirmed clean       : {cleared}")
 
 
 @app.local_entrypoint()

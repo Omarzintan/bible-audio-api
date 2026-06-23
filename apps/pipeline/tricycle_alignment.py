@@ -72,7 +72,7 @@ def _build_tts_backend(config: Dict) -> TTSBackend:
             cfg_weight=config.get("chatterbox_cfg_weight", 0.5),
             device=config.get("chatterbox_device", "cuda"),
             chunk_size=config.get("chatterbox_chunk_size", 120),
-            use_turbo=config.get("chatterbox_use_turbo", True),
+            use_turbo=config.get("chatterbox_use_turbo", False),
         )
 
     from src.tts.elevenlabs import ElevenLabsTTS

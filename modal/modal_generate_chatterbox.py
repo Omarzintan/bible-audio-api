@@ -137,11 +137,11 @@ def process_book(
     exaggeration: float,
     cfg_weight: float,
     skip_existing: bool = False,
-    use_turbo: bool = True,
+    use_turbo: bool = False,
     force_realignment: bool = False,
     chunk_size: int = 120,
 ) -> dict:
-    """Process all chapters of a single book using Chatterbox Turbo TTS."""
+    """Process all chapters of a single book using Chatterbox TTS."""
     import asyncio
     os.chdir("/app")
 
@@ -212,7 +212,7 @@ def main(
     exaggeration:      float = 0.5,
     cfg_weight:        float = 0.5,
     skip_existing:       bool = False,
-    use_turbo:           bool = True,
+    use_turbo:           bool = False,
     force_realignment:   bool = False,
     chunk_size:          int = 120,
     dry_run:             bool = False,

@@ -213,7 +213,7 @@ def remediate_chapter(
     exaggeration:      float = 0.5,
     cfg_weight:        float = 0.5,
     dry_run:           bool = False,
-    use_turbo:         bool = True,
+    use_turbo:         bool = False,
     chunk_size:        int = 120,
 ) -> dict:
     """
@@ -441,7 +441,7 @@ def main(
     min_severity:      str = "minor",    # minor | major | critical
     include_pending:   bool = False,     # also remediate unreviewed faults
     dry_run:           bool = False,
-    use_turbo:         bool = True,
+    use_turbo:         bool = False,
     chunk_size:        int = 120,
     limit:             int = 0,          # 0 = no limit
     # one-off: target a specific chapter
