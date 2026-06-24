@@ -21,12 +21,12 @@ modal run modal/modal_generate_chatterbox.py \
   --cfg-weight 0.75
 
 # 2. Validate
-modal run modal/modal_validate_tts.py --mode stt --stt-backend elevenlabs --llm-judge gemini --start-book {start} --end-book {end}
+modal run modal/modal_validate_tts.py::main --mode stt --stt-backend elevenlabs --llm-judge gemini --start-book {start} --end-book {end}
+
+# ── repeat steps 3–6 until no verified faults remain ────────
 
 # 3. Handle skips
 python scripts/faults_db.py rerun-skips
-
-# ── repeat steps 4–6 until no verified faults remain ────────
 
 # 4. Review
 python scripts/faults_db.py review --min-severity minor
@@ -55,7 +55,7 @@ modal run modal/modal_validate_tts.py::rerun_remediated
 | [Historical Books](./bible_book_groups.md#historical-books-12-books) | `jos` → `est` | - [ ] | - [ ] | - [ ] |
 | [Wisdom & Poetry](./bible_book_groups.md#wisdom--poetry-5-books) | `job` → `sng` | - [ ] | - [ ] | - [ ] |
 | [Major Prophets](./bible_book_groups.md#major-prophets-5-books) | `isa` → `dan` | - [ ] | - [ ] | - [ ] |
-| [Minor Prophets](./bible_book_groups.md#minor-prophets-12-books) | `hos` → `mal` | - [ ] | - [ ] | - [ ] |
+| [Minor Prophets](./bible_book_groups.md#minor-prophets-12-books) | `hos` → `mal` | - [x] | - [x] | - [x] |
 
 ### New Testament
 

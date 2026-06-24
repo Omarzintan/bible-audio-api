@@ -61,7 +61,8 @@ class ChatterboxTTS(TTSBackend):
             self.model = ChatterboxFullTTS.from_pretrained(device=device)
             print("✅ Chatterbox (full) model loaded.")
 
-    def _sanitize_text(self, text: str) -> str:
+    @staticmethod
+    def _sanitize_text(text: str) -> str:
         """Normalize text for TTS to avoid mispronunciation.
 
         - All-caps words (2+ chars) are title-cased so the model pronounces
@@ -113,7 +114,7 @@ class ChatterboxTTS(TTSBackend):
                 )
             kwargs["audio_prompt_path"] = self.audio_prompt_path
 
-        text = self._sanitize_text(text)
+        text = ChatterboxTTS._sanitize_text(text)
         chunks = self._chunk_text(text)
         print(f"📦 {len(chunks)} chunks")
 

@@ -210,8 +210,8 @@ def remediate_chapter(
     version:           str = "web",
     voice_alias:       str = "marcus",
     audio_prompt_path: Optional[str] = None,
-    exaggeration:      float = 0.5,
-    cfg_weight:        float = 0.5,
+    exaggeration:      float = 0.4,
+    cfg_weight:        float = 0.75,
     dry_run:           bool = False,
     use_turbo:         bool = False,
     chunk_size:        int = 120,
@@ -249,6 +249,7 @@ def remediate_chapter(
     from src.bible_ingestion import BibleIngestion
     from src.audio_synthesis import AudioSynthesis
     from src.forced_alignment import get_forced_alignment
+    from src.tts.chatterbox import ChatterboxTTS
 
     print(f"📖 Remediating {book_id}.{chapter}  faults={faulty_verse_refs}")
 
@@ -330,6 +331,7 @@ def remediate_chapter(
     print(f"  🎙️  Generating {len(verse_texts)} verses...")
     segments = []
     for i, verse_text in enumerate(verse_texts, 1):
+        verse_text = ChatterboxTTS._sanitize_text(verse_text)
         wav_parts = [
             model.generate(chunk, **gen_kwargs)
             for chunk in _chunk_text(verse_text, chunk_size=chunk_size)
@@ -436,8 +438,8 @@ def main(
     version:           str = "web",
     voice_alias:       str = "marcus",
     audio_prompt_path: Optional[str] = None,
-    exaggeration:      float = 0.5,
-    cfg_weight:        float = 0.5,
+    exaggeration:      float = 0.4,
+    cfg_weight:        float = 0.75,
     min_severity:      str = "minor",    # minor | major | critical
     include_pending:   bool = False,     # also remediate unreviewed faults
     dry_run:           bool = False,
