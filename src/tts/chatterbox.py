@@ -61,6 +61,17 @@ class ChatterboxTTS(TTSBackend):
             self.model = ChatterboxFullTTS.from_pretrained(device=device)
             print("✅ Chatterbox (full) model loaded.")
 
+    def _sanitize_text(self, text: str) -> str:
+        """Normalize text for TTS to avoid mispronunciation.
+
+        - All-caps words (2+ chars) are title-cased so the model pronounces
+          them as words rather than spelling them out letter by letter.
+          e.g. YAHWEH -> Yahweh, HOLY -> Holy
+        """
+        text = re.sub(r'\b([A-Z]{2,})\b', lambda m: m.group(1).title(), text)
+        text = re.sub(r'  +', ' ', text)
+        return text
+
     def _chunk_text(self, text: str) -> list:
         """Group sentences into chunks under chunk_size chars.
         Sentences within a chunk are joined with a newline so the model
@@ -102,6 +113,7 @@ class ChatterboxTTS(TTSBackend):
                 )
             kwargs["audio_prompt_path"] = self.audio_prompt_path
 
+        text = self._sanitize_text(text)
         chunks = self._chunk_text(text)
         print(f"📦 {len(chunks)} chunks")
 
