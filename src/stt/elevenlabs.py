@@ -19,6 +19,10 @@ class ElevenLabsSTTBackend(STTBackend):
     def transcribe(self, audio_path: str) -> List[Tuple[float, float, str]]:
         import requests
 
+        file_size = os.path.getsize(audio_path)
+        if file_size == 0:
+            raise ValueError(f"Audio file is empty (0 bytes): {audio_path}")
+
         with open(audio_path, "rb") as f:
             resp = requests.post(
                 "https://api.elevenlabs.io/v1/speech-to-text",

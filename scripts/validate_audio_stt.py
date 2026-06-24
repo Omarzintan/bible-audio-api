@@ -276,13 +276,31 @@ def check_chapter_stt(conn: sqlite3.Connection, book_id: str, chapter: int,
     so timestamp drift or bad splices won't produce false positives.
     Returns at most one issue per chapter (flagged as verse .0).
     """
-    print(f"  🎧 Transcribing {book_id}.{chapter}...")
-    whisper_words = stt_backend.transcribe(audio_path)
-    full_transcript = " ".join(w for (_, _, w) in whisper_words)
-
     verse_rows = load_chapter_verse_rows(conn, book_id, chapter)
     if not verse_rows:
         return []
+
+    print(f"  🎧 Transcribing {book_id}.{chapter}...")
+    try:
+        whisper_words = stt_backend.transcribe(audio_path)
+    except Exception as exc:
+        print(f"  ❌ Transcription failed for {book_id}.{chapter}: {exc}")
+        first_row = verse_rows[0]
+        last_row = verse_rows[-1]
+        return [{
+            "verse_ref":  f"{book_id}.{chapter}.0",
+            "file_path":  first_row["file_path"],
+            "start_ms":   first_row["start_ms"],
+            "end_ms":     last_row["end_ms"],
+            "expected":   "",
+            "actual":     "",
+            "wer":        1.0,
+            "detail":     f"Transcription error: {exc}",
+            "flags":      ["CORRUPT_AUDIO"],
+            "severity":   "critical",
+            "source":     "stt",
+        }]
+    full_transcript = " ".join(w for (_, _, w) in whisper_words)
 
     sorted_refs = sorted(
         verse_texts.keys(), key=lambda r: int(r.split(".")[-1]))
