@@ -51,7 +51,7 @@ gpu_image = (
     .apt_install("ffmpeg")
     .pip_install_from_requirements("requirements.txt")
     .pip_install("faster-whisper", "transformers", "bitsandbytes", "accelerate",
-                 "google-genai")
+                 "google-genai", "openai")
     .add_local_dir("src", remote_path="/app/src")
     .add_local_file("scripts/validate_audio_stt.py", remote_path="/app/validate_audio_stt.py")
 )
@@ -149,7 +149,8 @@ def validate_book(
     },
     secrets=[modal.Secret.from_name("hf-token"),
              modal.Secret.from_name("gemini-api"),
-             modal.Secret.from_name("elevenlabs")],
+             modal.Secret.from_name("elevenlabs"),
+             modal.Secret.from_name("openai-api")],
     timeout=3600,
 )
 def validate_book_stt(
@@ -220,6 +221,9 @@ def validate_book_stt(
     elif llm_judge == "gemini":
         from src.llm_judge.gemini import GeminiFlashJudgeBackend
         judge_backend = GeminiFlashJudgeBackend()
+    elif llm_judge == "gpt4o":
+        from src.llm_judge.gpt4o import GPT4oJudgeBackend
+        judge_backend = GPT4oJudgeBackend()
 
     chapters = get_book_chapters(version, voice_alias, book_id)
     if not chapters:

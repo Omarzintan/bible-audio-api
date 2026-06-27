@@ -25,10 +25,11 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 class AudioSynthesis:
     """🔊 Audio synthesis orchestrator — TTS backend is swappable."""
 
-    def __init__(self, tts_backend: TTSBackend = None, version: str = None, alignment_only: bool = False, voice_alias: str = None):
+    def __init__(self, tts_backend: TTSBackend = None, version: str = None, alignment_only: bool = False, voice_alias: str = None, regenerate: bool = False):
         self.tts = tts_backend or ElevenLabsTTS()
         self.version = version or settings.bible_version
         self.alignment_only = alignment_only
+        self.regenerate = regenerate
         self._voice_alias = voice_alias  # explicit override; falls back to settings
 
     def _get_voice_alias(self) -> str:
@@ -94,7 +95,7 @@ class AudioSynthesis:
                 }]
             }
 
-        if not self.alignment_only and (os.path.exists(audio_path) or os.path.exists(m4a_path)):
+        if not self.regenerate and (os.path.exists(audio_path) or os.path.exists(m4a_path)):
             audio_path = audio_path if os.path.exists(audio_path) else m4a_path
             print(
                 f"✅ Audio already exists for {book_id} chapter {chapter_num}, skipping synthesis")
@@ -114,7 +115,7 @@ class AudioSynthesis:
                     "segment_num": actual_segment_num,
                     "start_verse": actual_start_verse,
                     "end_verse": actual_end_verse,
-                    "audio_path": m4a_path,
+                    "audio_path": audio_path,
                     "verses": verses
                 }]
             }

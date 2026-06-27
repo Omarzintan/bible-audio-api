@@ -1,8 +1,9 @@
 """
 Modal-based remediation script — full chapter regeneration for faulty audio.
 
-Reads verified faults from faults.db, re-generates entire chapters from scratch
-using Chatterbox TTS, re-runs forced alignment, and updates the timestamps DB.
+Reads verified faults from faults.db and re-generates faulty chapters by
+delegating to the TTS generation pipeline (run_with_config), which handles
+TTS synthesis, forced alignment, and timestamps DB update.
 After successful remediation, marks each fault as 'remediated' in faults.db.
 
 Decision tree (per chapter):
@@ -32,7 +33,6 @@ Usage:
 
 import modal
 import os
-import re
 import sys
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
@@ -80,45 +80,6 @@ app = modal.App("bible-audio-remediate", image=image)
 # them trustworthy for accurate cutting and splicing. Until then the full
 # chapter regeneration path below is always used.
 # ---------------------------------------------------------------------------
-
-
-def _normalize_text(text: str) -> str:
-    """Remove spaces (except inside parentheses) — matches forced_alignment._normalize_text."""
-    text = " ".join(text.split())
-    result, in_parens = "", False
-    for char in text:
-        if char == "(":
-            in_parens = True
-            result += char
-        elif char == ")":
-            in_parens = False
-            result += char
-        elif char == " ":
-            if in_parens:
-                result += char
-        else:
-            result += char
-    return result
-
-
-def _chunk_text(text: str, chunk_size: int = 200) -> List[str]:
-    """Split text into sentence-level chunks — matches ChatterboxTTS._chunk_text."""
-    sentences = re.split(r'(?<=[.!?])\s+', text.strip())
-    chunks, current = [], ""
-    for sentence in sentences:
-        sentence = sentence.strip()
-        if not sentence:
-            continue
-        if not current:
-            current = sentence
-        elif len(current) + 1 + len(sentence) <= chunk_size:
-            current = current + "\n" + sentence
-        else:
-            chunks.append(current)
-            current = sentence
-    if current:
-        chunks.append(current)
-    return chunks or [text]
 
 
 def _find_chunk_audio_bounds(
@@ -215,50 +176,28 @@ def remediate_chapter(
     dry_run:           bool = False,
     use_turbo:         bool = False,
     chunk_size:        int = 120,
+    tts_backend:       str = "chatterbox",
 ) -> dict:
     """
-    Remediate a faulty chapter.
+    Remediate a faulty chapter by delegating fully to the TTS generation
+    pipeline (same code path as initial generation), then updating fault status.
 
-    Decision tree:
-        1. [Future — MFA path] If MFA-derived timestamps exist for this chapter,
-           delegate to _remediate_chunk_level() for a surgical chunk-level fix.
-           Activate by uncommenting the MFA block below once integration is done.
-
-        2. [Current path] Full chapter regeneration:
-               re-generate all verses with Chatterbox TTS
-               → concatenate audio
-               → forced alignment
-               → update DB timestamps.
-           Safe because it makes no assumptions about the accuracy of existing
-           timestamps — the very thing that may be corrupt.
+    The actual TTS, forced alignment, and timestamp DB update are all handled
+    by run_with_config — so any changes to the generation pipeline are
+    automatically picked up here without any drift.
     """
-    import asyncio
-    import io
     import sqlite3
-    import torch
-    import torchaudio as ta
-    from pydub import AudioSegment
-    from chatterbox.tts_turbo import ChatterboxTurboTTS
-    from chatterbox.tts import ChatterboxTTS as ChatterboxFullTTS
 
     os.chdir("/app")
     sys.path.insert(0, "/app")
     os.environ["BASE_DATA_PATH"] = VOLUME_DATA_PATH
     os.environ["AUDIO_STORAGE_PATH"] = VOLUME_AUDIO_PATH
 
-    from src.bible_ingestion import BibleIngestion
-    from src.audio_synthesis import AudioSynthesis
-    from src.forced_alignment import get_forced_alignment
-    from src.tts.chatterbox import ChatterboxTTS
+    from tricycle_alignment import run_with_config
 
     print(f"📖 Remediating {book_id}.{chapter}  faults={faulty_verse_refs}")
 
-    # --- 1. Load verse texts ---
-    with BibleIngestion(version=version) as bible:
-        metadata = bible.get_chapter_metadata(book_id, chapter)
-    verse_texts = metadata["verses"]
-
-    # --- 2. Resolve chapter audio path from DB ---
+    # --- 1. Verify chapter exists (needed for dry-run reporting too) ---
     db_path = os.path.join(VOLUME_DATA_PATH, version,
                            voice_alias, "audio_timestamps.db")
     if not os.path.exists(db_path):
@@ -285,107 +224,48 @@ def remediate_chapter(
         return {"status": "skipped", "book_id": book_id, "chapter": chapter,
                 "reason": f"audio not found: {chapter_audio_path}"}
 
-    # -----------------------------------------------------------------------
-    # Decision tree
-    # -----------------------------------------------------------------------
-
-    # [Future — MFA path]
-    # When MFA integration is complete, load MFA timestamps here and take the
-    # surgical chunk-level path instead of regenerating the whole chapter:
-    #
-    # mfa_word_rows = _load_mfa_timestamps(db_path, book_id, chapter)
-    # if mfa_word_rows:
-    #     model = _load_chatterbox(audio_prompt_path, use_turbo)
-    #     return _remediate_chunk_level(
-    #         book_id, chapter, verse_texts,
-    #         [int(r.split(".")[-1]) for r in faulty_verse_refs],
-    #         mfa_word_rows, model, chapter_audio_path, chunk_size, dry_run,
-    #     )
-
-    # [Current path] Full chapter regeneration
-    # -----------------------------------------------------------------------
-
-    print(
-        f"  � Strategy: full chapter regeneration ({len(verse_texts)} verses)")
-
     if dry_run:
         print(f"  ℹ️  Dry run — would regenerate {book_id}.{chapter} "
-              f"({len(verse_texts)} verses, audio={chapter_audio_path})")
-        return {"status": "dry_run", "book_id": book_id, "chapter": chapter,
-                "verses": len(verse_texts)}
+              f"(audio={chapter_audio_path})")
+        return {"status": "dry_run", "book_id": book_id, "chapter": chapter}
 
-    # --- 3. Load Chatterbox model ---
+    # --- 2. Regenerate via the TTS pipeline (same path as initial generation) ---
     resolved_prompt = audio_prompt_path or os.path.join(
         VOLUME_VOICES_PATH, "Marcus.wav")
-    if use_turbo:
-        print(f"  🔄 Loading ChatterboxTurbo...")
-        model = ChatterboxTurboTTS.from_pretrained(device="cuda")
-    else:
-        print(f"  🔄 Loading Chatterbox (full)...")
-        model = ChatterboxFullTTS.from_pretrained(device="cuda")
-    gen_kwargs = {"exaggeration": exaggeration, "cfg_weight": cfg_weight}
-    if os.path.exists(resolved_prompt):
-        gen_kwargs["audio_prompt_path"] = resolved_prompt
-
-    # --- 4. Regenerate all verses ---
-    print(f"  🎙️  Generating {len(verse_texts)} verses...")
-    segments = []
-    for i, verse_text in enumerate(verse_texts, 1):
-        verse_text = ChatterboxTTS._sanitize_text(verse_text)
-        wav_parts = [
-            model.generate(chunk, **gen_kwargs)
-            for chunk in _chunk_text(verse_text, chunk_size=chunk_size)
-        ]
-        wav = torch.cat(wav_parts, dim=-1)
-        buf = io.BytesIO()
-        ta.save(buf, wav, model.sr, format="wav")
-        buf.seek(0)
-        segments.append(AudioSegment.from_file(buf, format="wav"))
-        if i % 10 == 0 or i == len(verse_texts):
-            print(f"    verse {i}/{len(verse_texts)}")
-
-    # --- 5. Concatenate and save chapter audio ---
-    if not segments:
+    config = {
+        "book":                         book_id,
+        "chapters":                     [chapter],
+        "bible_version":                version,
+        "tts_backend":                  tts_backend,
+        "voice_alias":                  voice_alias,
+        "chatterbox_audio_prompt_path": resolved_prompt,
+        "chatterbox_exaggeration":      exaggeration,
+        "chatterbox_cfg_weight":        cfg_weight,
+        "chatterbox_device":            "cuda",
+        "skip_alignment":               False,
+        "force_realignment":            True,
+        "chatterbox_use_turbo":         use_turbo,
+        "chatterbox_chunk_size":        chunk_size,
+        "skip_existing":                False,
+        "regenerate_existing_audio":    True,
+        "parallel_processing":          False,
+        "max_concurrent":               1,
+    }
+    print(f"  🎙️  Running {tts_backend} pipeline for {book_id}.{chapter}...")
+    try:
+        run_with_config(config)
+    except Exception as exc:
         return {"status": "failed", "book_id": book_id, "chapter": chapter,
-                "reason": "no segments generated (verse_texts was empty)"}
-    chapter_audio = segments[0]
-    for seg in segments[1:]:
-        chapter_audio += seg
-    print(f"  � New chapter duration: {len(chapter_audio)}ms")
-
-    buf = io.BytesIO()
-    chapter_audio.export(buf, format="mp4", codec="aac")
-    buf.seek(0)
-    with open(chapter_audio_path, "wb") as f:
-        f.write(buf.read())
-    print(f"  💾 Saved → {chapter_audio_path}")
-
-    # --- 6. Re-run forced alignment ---
-    print(f"  🎯 Running forced alignment...")
-    full_text = " ".join(verse_texts)
-    alignment_data = asyncio.run(
-        get_forced_alignment(chapter_audio_path, full_text))
-    if not alignment_data or "words" not in alignment_data:
-        return {"status": "failed", "book_id": book_id, "chapter": chapter,
-                "reason": "forced alignment failed on regenerated audio"}
-
-    # --- 7. Update DB timestamps ---
-    synthesis = AudioSynthesis(version=version, voice_alias=voice_alias)
-    timestamps_data = synthesis.map_alignment_to_timestamps(
-        book_id, chapter, verse_texts, chapter_audio_path, alignment_data
-    )
-    synthesis.save_timestamps_to_database(timestamps_data)
+                "reason": str(exc)}
 
     audio_volume.commit()
     data_volume.commit()
 
-    print(
-        f"  ✅ {book_id}.{chapter} remediated ({len(verse_texts)} verses regenerated)")
+    print(f"  ✅ {book_id}.{chapter} remediated")
     return {
         "status":  "success",
         "book_id": book_id,
         "chapter": chapter,
-        "verses_regenerated": len(verse_texts),
     }
 
 
@@ -445,6 +325,7 @@ def main(
     dry_run:           bool = False,
     use_turbo:         bool = False,
     chunk_size:        int = 120,
+    tts_backend:       str = "chatterbox",
     limit:             int = 0,          # 0 = no limit
     # one-off: target a specific chapter
     book:              Optional[str] = None,
@@ -537,6 +418,7 @@ def main(
             dry_run,
             use_turbo,
             chunk_size,
+            tts_backend,
         )
         for t in targets
     ]

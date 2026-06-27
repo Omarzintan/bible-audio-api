@@ -1,5 +1,5 @@
 """
-Golden tests for GeminiFlashJudgeBackend.
+Golden tests for LLM judge backends.
 
 Each golden is a JSON file in tests/llm_judge_goldens/ with:
     expected       — ground-truth Bible text
@@ -12,9 +12,11 @@ Run with pytest:
     pytest tests/test_llm_judge_goldens.py -v
 
 Run standalone (prints a summary table):
-    python tests/test_llm_judge_goldens.py
+    python tests/test_llm_judge_goldens.py                      # default: gemini
+    python tests/test_llm_judge_goldens.py --backend gpt4o-mini
+    python tests/test_llm_judge_goldens.py --backend gemini
 
-Requires GEMINI_API_KEY in environment.
+Requires GEMINI_API_KEY or OPENAI_API_KEY in environment.
 """
 import json
 import sys
@@ -35,10 +37,20 @@ def load_goldens():
 # pytest interface
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(scope="module")
-def judge():
+def _make_judge(backend: str = "gemini"):
+    if backend == "gpt4o-mini":
+        from src.llm_judge.gpt4o_mini import GPT4oMiniJudgeBackend
+        return GPT4oMiniJudgeBackend()
+    if backend == "gpt4o":
+        from src.llm_judge.gpt4o import GPT4oJudgeBackend
+        return GPT4oJudgeBackend()
     from src.llm_judge.gemini import GeminiFlashJudgeBackend
     return GeminiFlashJudgeBackend()
+
+
+@pytest.fixture(scope="module")
+def judge():
+    return _make_judge("gemini")
 
 
 @pytest.mark.parametrize("golden", load_goldens(), ids=lambda g: g["description"])
@@ -71,12 +83,23 @@ def test_golden(golden, judge):
 # ---------------------------------------------------------------------------
 
 def _run():
-    from src.llm_judge.gemini import GeminiFlashJudgeBackend
-    judge = GeminiFlashJudgeBackend()
+    import argparse
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+    except ImportError:
+        pass
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--backend", default="gemini",
+                        choices=["gemini", "gpt4o-mini", "gpt4o"])
+    args = parser.parse_args()
+
+    judge = _make_judge(args.backend)
     goldens = load_goldens()
 
     passed = 0
-    print(f"\nRunning {len(goldens)} LLM judge goldens...\n")
+    print(
+        f"\nRunning {len(goldens)} LLM judge goldens  [backend={args.backend}]...\n")
 
     for g in goldens:
         result = judge.judge(g["expected"], g["transcript"])
@@ -93,7 +116,8 @@ def _run():
         print(f"  {icon} {g['description']}")
         print(f"     score={score}  flags={sorted(flags)}")
         if not ok:
-            print(f"     expected_flags={g['expected_flags']}  note={result.get('note', '')}")
+            print(
+                f"     expected_flags={g['expected_flags']}  note={result.get('note', '')}")
 
     total = len(goldens)
     pct = 100 * passed // total if total else 0

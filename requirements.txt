@@ -26,6 +26,7 @@ streamlit==1.40.2
 
 # LLM judge
 google-genai>=1.0.0
+openai>=1.0.0
 
 # Development
 python-dotenv==1.0.1

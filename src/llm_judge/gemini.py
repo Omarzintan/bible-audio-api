@@ -59,10 +59,8 @@ class GeminiFlashJudgeBackend(LLMJudgeBackend):
 
         client = genai.Client(api_key=self.api_key)
 
-        user_msg = _USER_TEMPLATE.format(
-            expected=expected_text,
-            transcript=transcript,
-        )
+        user_msg = _USER_TEMPLATE.replace(
+            "{expected}", expected_text).replace("{transcript}", transcript)
 
         _retry_delays = [20, 45]
         last_err = None

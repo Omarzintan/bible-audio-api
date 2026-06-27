@@ -492,8 +492,8 @@ def main():
                         choices=["whisper", "elevenlabs"],
                         help="STT backend (default: whisper). elevenlabs requires ELEVENLABS_API_KEY.")
     parser.add_argument("--llm-judge", default="none",
-                        choices=["none", "gemma", "gemini"],
-                        help="LLM judge: none (skip), gemma (local GPU), gemini (API, requires GEMINI_API_KEY)")
+                        choices=["none", "gemma", "gemini", "gpt4o"],
+                        help="LLM judge: none (skip), gemma (local GPU), gemini (API), gpt4o (API, requires OPENAI_API_KEY)")
     parser.add_argument("--report-only", action="store_true",
                         help="Skip DB writes")
     parser.add_argument("--verbose", action="store_true",
@@ -519,6 +519,9 @@ def main():
         elif args.llm_judge == "gemini":
             from src.llm_judge.gemini import GeminiFlashJudgeBackend
             judge_backend = GeminiFlashJudgeBackend()
+        elif args.llm_judge == "gpt4o":
+            from src.llm_judge.gpt4o import GPT4oJudgeBackend
+            judge_backend = GPT4oJudgeBackend()
 
     if args.full_bible:
         books = get_all_books(args.version, voice_alias)

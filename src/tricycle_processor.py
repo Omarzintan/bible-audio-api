@@ -31,7 +31,8 @@ class TricycleProcessor:
             tts_backend=tts_backend,
             version=self.audio_version,
             alignment_only=config.get("alignment_only", False),
-            voice_alias=config.get("voice_alias", None))
+            voice_alias=config.get("voice_alias", None),
+            regenerate=config.get("regenerate_existing_audio", False))
 
     def _chapter_has_timestamps(self, book_id: str, chapter: int, expected_verse_count: int) -> bool:
         """Return True if all verses for a chapter already have timestamps in the DB."""
