@@ -37,7 +37,7 @@ def load_goldens():
 # pytest interface
 # ---------------------------------------------------------------------------
 
-def _make_judge(backend: str = "gemini"):
+def _make_judge(backend: str = "gpt4o"):
     if backend == "gpt4o-mini":
         from src.llm_judge.gpt4o_mini import GPT4oMiniJudgeBackend
         return GPT4oMiniJudgeBackend()
@@ -50,7 +50,7 @@ def _make_judge(backend: str = "gemini"):
 
 @pytest.fixture(scope="module")
 def judge():
-    return _make_judge("gemini")
+    return _make_judge("gpt4o")
 
 
 @pytest.mark.parametrize("golden", load_goldens(), ids=lambda g: g["description"])
@@ -90,7 +90,7 @@ def _run():
     except ImportError:
         pass
     parser = argparse.ArgumentParser()
-    parser.add_argument("--backend", default="gemini",
+    parser.add_argument("--backend", default="gpt4o",
                         choices=["gemini", "gpt4o-mini", "gpt4o"])
     args = parser.parse_args()
 

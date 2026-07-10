@@ -521,9 +521,9 @@ if __name__ == "__main__":
     _rs = _sub.add_parser("rerun-skips",
                           help="Re-run LLM judge for all LLM_SKIP faults")
     _rs.add_argument("db", nargs="?", default="faults.db")
-    _rs.add_argument("--llm-judge", default="gemini",
-                     choices=["gemini"],
-                     help="LLM judge backend to use (default: gemini)")
+    _rs.add_argument("--llm-judge", default="gpt4o",
+                     choices=["gemini", "gpt4o"],
+                     help="LLM judge backend to use (default: gpt4o)")
 
     _args = _parser.parse_args()
 
@@ -551,13 +551,15 @@ if __name__ == "__main__":
         else:
             print(_md)
     elif _args.cmd == "rerun-skips":
+        import os as _os
+        _root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+        _sys.path.insert(0, _root)
         if _args.llm_judge == "gemini":
-            import os as _os
-            _root = _os.path.dirname(
-                _os.path.dirname(_os.path.abspath(__file__)))
-            _sys.path.insert(0, _root)
             from src.llm_judge.gemini import GeminiFlashJudgeBackend
             _judge = GeminiFlashJudgeBackend()
+        else:
+            from src.llm_judge.gpt4o import GPT4oJudgeBackend
+            _judge = GPT4oJudgeBackend()
         _stats = rerun_llm_skips(_args.db, _judge)
         print(f"\n📊 Rerun summary:")
         print(f"   Retried      : {_stats['retried']}")

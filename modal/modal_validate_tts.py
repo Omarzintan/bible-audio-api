@@ -159,7 +159,7 @@ def validate_book_stt(
     voice_alias:     str = "marcus",
     wer_threshold:   float = 0.15,
     model_size:      str = "base",
-    llm_judge:       str = "none",
+    llm_judge:       str = "gpt4o",
     stt_backend:     str = "whisper",
     chapters_filter: str = "",
 ) -> list:
@@ -262,7 +262,7 @@ def validate_book_stt(
 def rerun_skips(
     version:     str = "web",
     voice_alias: str = "marcus",
-    llm_judge:   str = "gemini",
+    llm_judge:   str = "gpt4o",
     stt_backend: str = "elevenlabs",
     faults_db:   str = "faults.db",
     dry_run:     bool = False,
@@ -376,7 +376,7 @@ def rerun_skips(
 def rerun_remediated(
     version:     str = "web",
     voice_alias: str = "marcus",
-    llm_judge:   str = "gemini",
+    llm_judge:   str = "gpt4o",
     stt_backend: str = "elevenlabs",
     faults_db:   str = "faults.db",
     dry_run:     bool = False,
@@ -510,7 +510,7 @@ def main(
     gap_threshold:     int = 600,
     min_word_dur:      int = 20,
     model_size:        str = "base",
-    llm_judge:         str = "none",
+    llm_judge:         str = "gpt4o",
     stt_backend:       str = "whisper",
     faults_db:         str = "faults.db",
     dry_run:           bool = False,

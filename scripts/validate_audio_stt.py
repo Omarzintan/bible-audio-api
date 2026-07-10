@@ -491,7 +491,7 @@ def main():
     parser.add_argument("--stt-backend", default="whisper",
                         choices=["whisper", "elevenlabs"],
                         help="STT backend (default: whisper). elevenlabs requires ELEVENLABS_API_KEY.")
-    parser.add_argument("--llm-judge", default="none",
+    parser.add_argument("--llm-judge", default="gpt4o",
                         choices=["none", "gemma", "gemini", "gpt4o"],
                         help="LLM judge: none (skip), gemma (local GPU), gemini (API), gpt4o (API, requires OPENAI_API_KEY)")
     parser.add_argument("--report-only", action="store_true",
