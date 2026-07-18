@@ -5,7 +5,8 @@ from typing import Optional
 
 # Voice ID to readable alias mapping
 VOICE_ALIASES = {
-    "AeRdCCKzvd23BpJoofzx": "default",         # Your current voice
+    "AeRdCCKzvd23BpJoofzx": "default",
+    "C9fbwSpEaejywLWx722Z": "marcus",
 }
 
 

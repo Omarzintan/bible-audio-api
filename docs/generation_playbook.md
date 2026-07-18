@@ -35,6 +35,12 @@ python scripts/faults_db.py review --min-severity minor
 modal run modal/modal_remediate.py::main --dry-run
 modal run modal/modal_remediate.py::main
 
+# 5b. [If Chatterbox keeps failing after multiple remediations] fallback to ElevenLabs
+#     Run per-chapter (one-off):
+modal run modal/modal_remediate.py::main --tts-backend elevenlabs --book {book} --chapter {chapter}
+#     Or batch (all verified faults):
+modal run modal/modal_remediate.py::main --tts-backend elevenlabs
+
 # 6. Confirm fixes
 modal run modal/modal_validate_tts.py::rerun_remediated
 
@@ -53,8 +59,8 @@ modal run modal/modal_validate_tts.py::rerun_remediated
 |-------|-------|:---------:|:---------:|:---------------:|
 | [Pentateuch](./bible_book_groups.md#pentateuch-5-books) | `gen` → `deu` | - [ ] | - [ ] | - [ ] |
 | [Historical Books](./bible_book_groups.md#historical-books-12-books) | `jos` → `est` | - [ ] | - [ ] | - [ ] |
-| [Wisdom & Poetry](./bible_book_groups.md#wisdom--poetry-5-books) | `job` → `sng` | - [ ] | - [ ] | - [ ] |
-| [Major Prophets](./bible_book_groups.md#major-prophets-5-books) | `isa` → `dan` | - [x] | - [ ] | - [ ] |
+| [Wisdom & Poetry](./bible_book_groups.md#wisdom--poetry-5-books) | `job` → `sng` | - [x] | - [x] | - [x] |
+| [Major Prophets](./bible_book_groups.md#major-prophets-5-books) | `isa` → `dan` | - [x] | - [x] | - [x] |
 | [Minor Prophets](./bible_book_groups.md#minor-prophets-12-books) | `hos` → `mal` | - [x] | - [x] | - [x] |
 
 ### New Testament
