@@ -97,8 +97,9 @@ class ChatterboxTTS(TTSBackend):
 
     def synthesize(self, text: str, output_path: str) -> str:
         """Generate audio with Chatterbox, save as M4A, return M4A path."""
+        model_label = "ChatterboxTurbo" if self.use_turbo else "Chatterbox"
         print(
-            f"🎙️  ChatterboxTurbo TTS — "
+            f"🎙️  {model_label} TTS — "
             f"voice_clone={'yes' if self.audio_prompt_path else 'default'} "
             f"({len(text)} chars)..."
         )
