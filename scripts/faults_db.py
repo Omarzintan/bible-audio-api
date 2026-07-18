@@ -552,6 +552,11 @@ if __name__ == "__main__":
             print(_md)
     elif _args.cmd == "rerun-skips":
         import os as _os
+        try:
+            from dotenv import load_dotenv
+            load_dotenv()
+        except ImportError:
+            pass
         _root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
         _sys.path.insert(0, _root)
         if _args.llm_judge == "gemini":

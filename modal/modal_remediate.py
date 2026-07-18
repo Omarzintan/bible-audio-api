@@ -171,8 +171,8 @@ def remediate_chapter(
     version:           str = "web",
     voice_alias:       str = "marcus",
     audio_prompt_path: Optional[str] = None,
-    exaggeration:      float = 0.4,
-    cfg_weight:        float = 0.75,
+    exaggeration:      float = 0.5,
+    cfg_weight:        float = 0.5,
     dry_run:           bool = False,
     use_turbo:         bool = False,
     chunk_size:        int = 120,
@@ -318,8 +318,8 @@ def main(
     version:           str = "web",
     voice_alias:       str = "marcus",
     audio_prompt_path: Optional[str] = None,
-    exaggeration:      float = 0.4,
-    cfg_weight:        float = 0.75,
+    exaggeration:      float = 0.5,
+    cfg_weight:        float = 0.5,
     min_severity:      str = "minor",    # minor | major | critical
     include_pending:   bool = False,     # also remediate unreviewed faults
     dry_run:           bool = False,
