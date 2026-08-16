@@ -47,6 +47,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS faults_key
 _MIGRATIONS = [
     "ALTER TABLE faults ADD COLUMN expected_text TEXT",
     "ALTER TABLE faults ADD COLUMN actual_text TEXT",
+    "ALTER TABLE faults ADD COLUMN remediation_count INTEGER NOT NULL DEFAULT 0",
 ]
 
 # ---------------------------------------------------------------------------
@@ -305,7 +306,8 @@ def mark_chapter_remediated(db_path: str, book: str, chapter: int,
     conn.execute(
         f"""
         UPDATE faults SET status = 'remediated', reviewer_note = ?,
-               reviewed_at = datetime('now')
+               reviewed_at = datetime('now'),
+               remediation_count = remediation_count + 1
          WHERE book = ? AND chapter = ? AND status IN ({placeholders})
         """,
         (note, book, chapter, *target_statuses),
@@ -484,6 +486,176 @@ def report_markdown(db_path: str, status: Optional[str] = None,
     return "\n".join(lines)
 
 
+def auto_review_llm(
+    db_path: str,
+    policy_path: str,
+    min_severity: Optional[str] = None,
+    dry_run: bool = False,
+    max_remediations: int = 4,
+    api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Automatically review pending faults using GPT-4o and a committed policy file.
+
+    - Faults with remediation_count >= max_remediations are flagged STUCK and
+      skipped (never auto-verified — they need human attention).
+    - Falls back to 'skip' on any API error so nothing is wrongly dismissed.
+    - Prints a full audit log of dismissed faults before committing.
+    - If dry_run=True, prints all decisions but makes no DB changes.
+
+    Returns counts: {"verified", "dismissed", "skipped", "stuck", "errors"}.
+    """
+    import os as _os
+    import re as _re
+
+    if not _os.path.exists(policy_path):
+        raise FileNotFoundError(f"Policy file not found: {policy_path}")
+    with open(policy_path) as _f:
+        policy = _f.read().strip()
+
+    _rank = {"critical": 3, "major": 2, "minor": 1}
+    rows = query_faults(db_path, ["pending"])
+    if min_severity:
+        min_rank = _rank.get(min_severity, 1)
+        rows = [r for r in rows if _rank.get(r["severity"], 1) >= min_rank]
+
+    if not rows:
+        print("✅ No pending faults to auto-review.")
+        return {"verified": 0, "dismissed": 0, "skipped": 0, "stuck": 0, "errors": 0}
+
+    _api_key = api_key or _os.environ.get("OPENAI_API_KEY", "")
+    if not _api_key:
+        raise RuntimeError("OPENAI_API_KEY not set")
+    from openai import OpenAI as _OpenAI
+    _client = _OpenAI(api_key=_api_key)
+
+    total = len(rows)
+    stats: Dict[str, int] = {
+        "verified": 0, "dismissed": 0, "skipped": 0, "stuck": 0, "errors": 0}
+    dismissed_log: List[Dict] = []
+    stuck_log: List[Dict] = []
+
+    print(f"\n🤖 Auto-reviewing {total} pending fault(s)"
+          f"{' [DRY RUN]' if dry_run else ''}...\n")
+
+    for i, row in enumerate(rows, 1):
+        ref = row["verse_ref"]
+        row_dict = dict(row)
+        remediations = row_dict.get("remediation_count", 0) or 0
+
+        if remediations >= max_remediations:
+            print(
+                f"  ⚠️  STUCK  [{i}/{total}] {ref}  ({remediations}x remediated — needs human review)")
+            stuck_log.append(
+                {"ref": ref, "remediations": remediations, "detail": row["detail"]})
+            stats["stuck"] += 1
+            continue
+
+        flags = []
+        if row["llm_flags"]:
+            try:
+                flags = json.loads(row["llm_flags"])
+            except Exception:
+                flags = [row["llm_flags"]]
+
+        fault_summary = (
+            f"verse_ref: {ref}\n"
+            f"severity: {row['severity']}\n"
+            f"wer: {row['wer']}\n"
+            f"llm_score: {row['llm_score']}\n"
+            f"flags: {flags}\n"
+            f"remediation_count: {remediations}\n"
+            f"detail: {row['detail']}"
+        )
+
+        decision = "skip"
+        reason = "API error — fell back to skip"
+        try:
+            response = _client.chat.completions.create(
+                model="gpt-4o",
+                temperature=0,
+                messages=[
+                    {"role": "system", "content": policy},
+                    {"role": "user", "content": fault_summary},
+                ],
+            )
+            reply = response.choices[0].message.content.strip()
+            m = _re.search(r'\{.*\}', reply, _re.DOTALL)
+            if m:
+                parsed = json.loads(m.group())
+                raw_decision = parsed.get("decision", "skip").lower()
+                reason = parsed.get("reason", "")
+                decision = raw_decision if raw_decision in (
+                    "verify", "dismiss", "skip") else "skip"
+                if raw_decision not in ("verify", "dismiss", "skip"):
+                    reason = f"unexpected value '{raw_decision}' — fell back to skip"
+                    stats["errors"] += 1
+            else:
+                reason = "parse failure — no JSON in response — fell back to skip"
+                stats["errors"] += 1
+        except Exception as _e:
+            stats["errors"] += 1
+            reason = f"API error: {_e}"
+
+        icon = {"verify": "✅", "dismiss": "🚫",
+                "skip": "⏭️ "}.get(decision, "⏭️ ")
+        print(f"  {icon} [{i}/{total}] {ref}  → {decision}  ({reason})")
+
+        if decision == "verify":
+            stats["verified"] += 1
+        elif decision == "dismiss":
+            stats["dismissed"] += 1
+            dismissed_log.append(
+                {"ref": ref, "reason": reason, "detail": row["detail"] or ""})
+        else:
+            stats["skipped"] += 1
+
+        if not dry_run:
+            if decision == "verify":
+                mark_status(db_path, row["book"], row["chapter"],
+                            row["verse_ref"], row["source"], "verified",
+                            note=f"auto-verified: {reason}")
+            elif decision == "dismiss":
+                mark_status(db_path, row["book"], row["chapter"],
+                            row["verse_ref"], row["source"], "dismissed",
+                            note=f"auto-dismissed: {reason}")
+
+    print(f"\n{'═' * 60}")
+    print(
+        f"📊 Auto-review complete{' [DRY RUN — no changes committed]' if dry_run else ''}:")
+    print(f"   ✅ Verified  : {stats['verified']}")
+    print(f"   🚫 Dismissed : {stats['dismissed']}")
+    print(f"   ⏭️  Skipped   : {stats['skipped']}")
+    if stats["stuck"]:
+        print(
+            f"   ⚠️  Stuck     : {stats['stuck']}  (≥{max_remediations} remediations — needs human review)")
+    if stats["errors"]:
+        print(f"   ❌ Errors    : {stats['errors']}  (fell back to skip)")
+
+    if dismissed_log:
+        print(f"\n📋 Dismissed fault audit ({len(dismissed_log)}):")
+        for d in dismissed_log:
+            print(f"   {d['ref']}: {d['reason']}")
+            if d["detail"]:
+                detail_short = d["detail"][:120] + \
+                    ("..." if len(d["detail"]) > 120 else "")
+                print(f"      └─ {detail_short}")
+
+    if stuck_log:
+        print(
+            f"\n🚨 Stuck chapters — manual review required ({len(stuck_log)}):")
+        for s in stuck_log:
+            print(f"   {s['ref']}  ({s['remediations']}x remediated)")
+            if s["detail"]:
+                detail_short = s["detail"][:120] + \
+                    ("..." if len(s["detail"]) > 120 else "")
+                print(f"      └─ {detail_short}")
+
+    if stats["verified"] and not dry_run:
+        print(f"\n▶  Run remediation:  modal run modal/modal_remediate.py")
+
+    return stats
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -524,6 +696,18 @@ if __name__ == "__main__":
     _rs.add_argument("--llm-judge", default="gpt4o",
                      choices=["gemini", "gpt4o"],
                      help="LLM judge backend to use (default: gpt4o)")
+
+    _ar = _sub.add_parser("auto-review",
+                          help="Automatically review pending faults using GPT-4o + policy file")
+    _ar.add_argument("db", nargs="?", default="faults.db")
+    _ar.add_argument("--policy", default=None,
+                     help="Path to review policy file (default: scripts/review_policy.txt)")
+    _ar.add_argument("--min-severity", default=None,
+                     choices=["minor", "major", "critical"])
+    _ar.add_argument("--dry-run", action="store_true",
+                     help="Print decisions without committing to DB")
+    _ar.add_argument("--max-remediations", type=int, default=4,
+                     help="Flag chapters remediated this many times as STUCK (default: 4)")
 
     _args = _parser.parse_args()
 
@@ -572,6 +756,25 @@ if __name__ == "__main__":
         print(f"   Still flagged: {_stats['still_flagged']}")
         print(
             f"   No text      : {_stats['no_text']}  (missing transcript, need re-validation)")
+    elif _args.cmd == "auto-review":
+        import os as _os
+        try:
+            from dotenv import load_dotenv
+            load_dotenv()
+        except ImportError:
+            pass
+        _root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+        _sys.path.insert(0, _root)
+        _default_policy = _os.path.join(
+            _os.path.dirname(_os.path.abspath(__file__)), "review_policy.txt")
+        _policy = _args.policy or _default_policy
+        auto_review_llm(
+            _args.db,
+            policy_path=_policy,
+            min_severity=_args.min_severity,
+            dry_run=_args.dry_run,
+            max_remediations=_args.max_remediations,
+        )
     else:
         _parser.print_help()
         _sys.exit(1)

@@ -28,7 +28,10 @@ modal run modal/modal_validate_tts.py::main --mode stt --stt-backend elevenlabs 
 # 3. Handle skips
 python scripts/faults_db.py rerun-skips
 
-# 4. Review
+# 4. Auto-review (dry-run first to audit decisions, then commit)
+python scripts/faults_db.py auto-review --dry-run
+python scripts/faults_db.py auto-review
+# If any faults were skipped or stuck, handle them manually:
 python scripts/faults_db.py review --min-severity minor
 
 # 5. Remediate
@@ -57,8 +60,8 @@ modal run modal/modal_validate_tts.py::rerun_remediated
 
 | Group | Books | Generated | Validated | Faults resolved |
 |-------|-------|:---------:|:---------:|:---------------:|
-| [Pentateuch](./bible_book_groups.md#pentateuch-5-books) | `gen` → `deu` | - [ ] | - [ ] | - [ ] |
-| [Historical Books](./bible_book_groups.md#historical-books-12-books) | `jos` → `est` | - [ ] | - [ ] | - [ ] |
+| [Pentateuch](./bible_book_groups.md#pentateuch-5-books) | `gen` → `deu` | - [x] | - [x] | - [x] |
+| [Historical Books](./bible_book_groups.md#historical-books-12-books) | `jos` → `est` | - [x] | - [x] | - [x] |
 | [Wisdom & Poetry](./bible_book_groups.md#wisdom--poetry-5-books) | `job` → `sng` | - [x] | - [x] | - [x] |
 | [Major Prophets](./bible_book_groups.md#major-prophets-5-books) | `isa` → `dan` | - [x] | - [x] | - [x] |
 | [Minor Prophets](./bible_book_groups.md#minor-prophets-12-books) | `hos` → `mal` | - [x] | - [x] | - [x] |

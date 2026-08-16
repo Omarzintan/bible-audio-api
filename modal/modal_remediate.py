@@ -434,11 +434,14 @@ def main(
     skipped = [r for r in results_ok if r["status"] in ("skipped", "dry_run")]
 
     # Mark successful remediations in faults.db
-    if succeeded and not (book and chapter):
+    if succeeded:
         run_note = f"remediated {datetime.now(timezone.utc).isoformat(timespec='seconds')}"
+        one_off_statuses = ["verified", "pending"]
+        effective_statuses = statuses if not (
+            book and chapter) else one_off_statuses
         for r in succeeded:
             fdb.mark_chapter_remediated(
-                faults_db, r["book_id"], r["chapter"], run_note, statuses)
+                faults_db, r["book_id"], r["chapter"], run_note, effective_statuses)
         print(
             f"💾 Marked {len(succeeded)} chapter(s) as 'remediated' in {faults_db}")
 

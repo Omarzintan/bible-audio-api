@@ -40,6 +40,7 @@ class ElevenLabsTTS(TTSBackend):
         try:
             print("🔄 Converting MP3 → M4A...")
             AudioSegment.from_mp3(mp3_path).export(m4a_path, format="mp4", codec="aac")
+            os.remove(mp3_path)
             print(f"✅ Converted to M4A: {m4a_path}")
             return m4a_path
         except Exception as e:
