@@ -2,7 +2,7 @@
 
 A systematic guide to generating, validating, and remediating audio for the entire Bible using the Modal pipeline.
 
-For the full workflow commands see the [Modal Pipeline section in README](../README.md#modal-pipeline-gpu).  
+For the full workflow commands see the [Modal Pipeline section in README](../README.md#audio-generation-modal-gpu).  
 For book IDs and groupings see [Bible Book Groups](./bible_book_groups.md).
 
 ---
