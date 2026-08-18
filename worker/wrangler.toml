@@ -1,0 +1,12 @@
+name = "bible-audio-worker"
+main = "src/index.ts"
+compatibility_date = "2024-09-23"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bible-audio-timestamps"
+database_id = "b6275fda-9333-4d7c-93b3-4284f1c51a74"
+
+[[r2_buckets]]
+binding = "AUDIO_BUCKET"
+bucket_name = "bible-audio"
