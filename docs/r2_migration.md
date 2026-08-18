@@ -4,6 +4,18 @@ Move audio storage from PythonAnywhere to Cloudflare R2 and replace the Flask au
 
 ---
 
+## Status
+
+| Step | Status |
+|------|--------|
+| R2 bucket created, 1,193 M4A files uploaded | ✅ Done |
+| D1 database created, 31,103 verse + 750,379 word timestamps imported | ✅ Done |
+| Cloudflare Worker deployed at `https://bible-audio-worker.bible-audio-api.workers.dev` | ✅ Done |
+| Multi-version D1 schema (version + voice columns) | ⏳ Pending |
+| Cut over from PythonAnywhere audio serving | ⏳ Pending |
+
+---
+
 ## Goals
 
 - Eliminate PythonAnywhere storage costs (audio files are large)
@@ -96,14 +108,13 @@ R2 is S3-compatible so `boto3` works out of the box.
 ### Step 3 — Migrate timestamps to D1
 
 1. Create a D1 database: `bible-audio-timestamps`
-2. Download `audio_timestamps.db` from the Modal volume (it lives on the volume, not locally):
+2. Use `modal/modal_import_d1.py` to read `audio_timestamps.db` from the Modal volume and batch-insert into D1 via the Cloudflare REST API:
    ```bash
-   modal volume get bible-audio /vol/data/web/marcus/audio_timestamps.db ./audio_timestamps_local.db
+   modal run modal/modal_import_d1.py --dry-run   # verify row counts
+   modal run modal/modal_import_d1.py             # real import
    ```
-3. Import directly into D1 using `wrangler d1 import`, which accepts the raw SQLite binary file — no SQL dump or chunking needed:
-   ```bash
-   wrangler d1 import bible-audio-timestamps ./audio_timestamps_local.db
-   ```
+
+> **Note:** `wrangler d1 import` was attempted but is not supported by the CLI. The Modal REST API approach is the correct method. `wrangler d1 import` also cannot handle the 145MB DB size.
 
 This is a one-time bulk operation done after the full Bible generation is complete.
 
@@ -172,7 +183,7 @@ Requires `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` as Modal se
 
 ---
 
-## Updated Generation Playbook (future state)
+## Updated Generation Playbook (current state)
 
 ```bash
 # 1. Generate + validate + remediate (unchanged)
@@ -183,9 +194,12 @@ Requires `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` as Modal se
 # 2. Upload audio to R2
 modal run modal/modal_upload_r2.py
 
-# 3. Download timestamps DB from Modal volume and import into D1
-modal volume get bible-audio /vol/data/web/marcus/audio_timestamps.db ./audio_timestamps_local.db
-wrangler d1 import bible-audio-timestamps ./audio_timestamps_local.db
+# 3. Import timestamps into D1 via Modal REST API
+modal run modal/modal_import_d1.py --dry-run   # verify first
+modal run modal/modal_import_d1.py
+
+# 4. Redeploy Worker (only needed if Worker code changed)
+cd worker && wrangler deploy
 ```
 
 ---
@@ -199,3 +213,55 @@ These are non-audio endpoints not worth migrating immediately:
 - `GET /api/words/search/{term}` — Word search (hits SQLite directly)
 
 These can be migrated to the Worker + D1 later or kept on PythonAnywhere indefinitely since they have no storage cost.
+
+---
+
+## Pending: Multi-version D1 Schema
+
+The current D1 schema has no `version` or `voice` column. This means D1 can only hold timestamps for one version/voice at a time — importing a second voice would overwrite existing rows (the `verse_ref` column is `UNIQUE`).
+
+### Changes required
+
+**1. D1 schema** — drop and recreate with composite uniqueness:
+```sql
+CREATE TABLE verse_timestamps (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    version   TEXT    NOT NULL,
+    voice     TEXT    NOT NULL,
+    verse_ref TEXT    NOT NULL,
+    start_ms  INTEGER NOT NULL,
+    end_ms    INTEGER NOT NULL,
+    UNIQUE (version, voice, verse_ref)
+);
+CREATE TABLE word_timestamps (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    version    TEXT    NOT NULL,
+    voice      TEXT    NOT NULL,
+    verse_ref  TEXT    NOT NULL,
+    word       TEXT    NOT NULL,
+    start_ms   INTEGER NOT NULL,
+    end_ms     INTEGER NOT NULL,
+    word_index INTEGER
+);
+CREATE INDEX idx_verse_version ON verse_timestamps (version, voice, verse_ref);
+CREATE INDEX idx_word_version  ON word_timestamps  (version, voice, verse_ref);
+```
+
+**2. `modal/modal_import_d1.py`** — add `version` and `voice` to the column list and row data.
+
+**3. `worker/src/index.ts`** — add `AND version = ? AND voice = ?` to all D1 queries. The `version` comes from the URL path; `voice` from the `?voice=` query param (default: `marcus`).
+
+**4. Generation pipeline** — add `version` and `voice` columns to the local `audio_timestamps.db` schema (`src/database.py`) so the source DB stays in sync.
+
+### Migration plan
+
+1. Update schema SQL in `modal_import_d1.py`
+2. Update column lists in `modal_import_d1.py`
+3. Update D1 queries in `worker/src/index.ts`
+4. Add columns to `src/database.py` (generation pipeline)
+5. Drop D1 tables and re-run import: `modal run modal/modal_import_d1.py`
+6. Redeploy Worker: `cd worker && wrangler deploy`
+
+### Storage note
+
+The composite index keeps query performance constant regardless of how many versions are in the table. The practical limit is D1 free tier storage (500MB). With 3-4 voice/version combinations (~70MB each) you would need the Workers Paid plan ($5/month, 10GB limit).
