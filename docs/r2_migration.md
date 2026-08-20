@@ -11,7 +11,7 @@ Move audio storage from PythonAnywhere to Cloudflare R2 and replace the Flask au
 | R2 bucket created, 1,193 M4A files uploaded | ✅ Done |
 | D1 database created, 31,103 verse + 750,379 word timestamps imported | ✅ Done |
 | Cloudflare Worker deployed at `https://bible-audio-worker.bible-audio-api.workers.dev` | ✅ Done |
-| Multi-version D1 schema (version + voice columns) | ⏳ Pending |
+| Multi-version D1 schema (version + voice columns) | ✅ Done |
 | Cut over from PythonAnywhere audio serving | ⏳ Pending |
 
 ---
@@ -216,7 +216,7 @@ These can be migrated to the Worker + D1 later or kept on PythonAnywhere indefin
 
 ---
 
-## Pending: Multi-version D1 Schema
+## Multi-version D1 Schema
 
 The current D1 schema has no `version` or `voice` column. This means D1 can only hold timestamps for one version/voice at a time — importing a second voice would overwrite existing rows (the `verse_ref` column is `UNIQUE`).
 
