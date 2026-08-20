@@ -79,8 +79,8 @@ async function handleVerseAudio(
   if (!verseNums) {
     return json({ error: `Invalid verse range: ${verseRangeStr}` }, 400);
   }
-  if (verseNums.length > 100) {
-    return json({ error: "Verse range too large (max 100). Use /api/chapters/:version/:book/:chapter/audio for full chapters." }, 400);
+  if (verseNums.length > 98) {
+    return json({ error: "Verse range too large (max 98). Use /api/chapters/:version/:book/:chapter/audio for full chapters." }, 400);
   }
 
   const verseRefs = verseNums.map(v => `${book}.${chapter}.${v}`);
@@ -91,19 +91,19 @@ async function handleVerseAudio(
       .prepare(
         `SELECT verse_ref, start_ms, end_ms
          FROM verse_timestamps
-         WHERE verse_ref IN (${placeholders})
+         WHERE version = ? AND voice = ? AND verse_ref IN (${placeholders})
          ORDER BY start_ms`,
       )
-      .bind(...verseRefs)
+      .bind(version, voice, ...verseRefs)
       .all<{ verse_ref: string; start_ms: number; end_ms: number }>(),
     env.DB
       .prepare(
         `SELECT verse_ref, word, start_ms, end_ms, word_index
          FROM word_timestamps
-         WHERE verse_ref IN (${placeholders})
+         WHERE version = ? AND voice = ? AND verse_ref IN (${placeholders})
          ORDER BY start_ms, word_index`,
       )
-      .bind(...verseRefs)
+      .bind(version, voice, ...verseRefs)
       .all<{ verse_ref: string; word: string; start_ms: number; end_ms: number; word_index: number }>(),
   ]);
 
@@ -138,10 +138,10 @@ async function handleChapterAudio(
     .prepare(
       `SELECT verse_ref, start_ms, end_ms
        FROM verse_timestamps
-       WHERE verse_ref LIKE ?
+       WHERE version = ? AND voice = ? AND verse_ref LIKE ?
        ORDER BY start_ms`,
     )
-    .bind(`${book}.${chapter}.%`)
+    .bind(version, voice, `${book}.${chapter}.%`)
     .all<{ verse_ref: string; start_ms: number; end_ms: number }>();
 
   if (!verseRows.results.length) {

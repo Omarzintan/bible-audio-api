@@ -33,20 +33,32 @@ image = (
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS verse_timestamps (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    verse_ref TEXT    NOT NULL UNIQUE,
+    version   TEXT    NOT NULL,
+    voice     TEXT    NOT NULL,
+    verse_ref TEXT    NOT NULL,
     start_ms  INTEGER NOT NULL,
     end_ms    INTEGER NOT NULL,
-    file_path TEXT
+    file_path TEXT,
+    UNIQUE (version, voice, verse_ref)
 );
 CREATE TABLE IF NOT EXISTS word_timestamps (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    version    TEXT    NOT NULL,
+    voice      TEXT    NOT NULL,
     verse_ref  TEXT    NOT NULL,
     word       TEXT    NOT NULL,
     start_ms   INTEGER NOT NULL,
     end_ms     INTEGER NOT NULL,
-    word_index INTEGER
+    word_index INTEGER,
+    UNIQUE (version, voice, verse_ref, word_index)
 );
-CREATE INDEX IF NOT EXISTS word_timestamps_verse ON word_timestamps (verse_ref);
+CREATE INDEX IF NOT EXISTS idx_verse_version ON verse_timestamps (version, voice, verse_ref);
+CREATE INDEX IF NOT EXISTS idx_word_version  ON word_timestamps  (version, voice, verse_ref);
+"""
+
+RESET_SQL = """
+DROP TABLE IF EXISTS word_timestamps;
+DROP TABLE IF EXISTS verse_timestamps;
 """
 
 
@@ -103,7 +115,7 @@ def _build_insert(table: str, columns: list, rows: list) -> str:
     secrets=[modal.Secret.from_name("d1-credentials")],
     timeout=3600,
 )
-def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_path: str) -> dict:
+def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_path: str, version: str, voice_alias: str) -> dict:
     import sqlite3
     import requests
 
@@ -119,12 +131,14 @@ def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_p
     total = len(rows)
     print(f"  {table}: {total:,} rows, batch_size={batch_size}")
 
+    all_columns = ["version", "voice"] + columns
     session = requests.Session()
     batches_ok = 0
     i = 0
     while i < total:
-        batch = rows[i:i + batch_size]
-        sql = _build_insert(table, columns, batch)
+        batch = [(version, voice_alias) +
+                 row for row in rows[i:i + batch_size]]
+        sql = _build_insert(table, all_columns, batch)
         ok = _execute(session, url, headers, sql, dry_run)
         if not ok:
             return {"table": table, "inserted": i, "total": total, "ok": False}
@@ -142,7 +156,7 @@ def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_p
     secrets=[modal.Secret.from_name("d1-credentials")],
     timeout=120,
 )
-def create_schema(dry_run: bool):
+def create_schema(dry_run: bool, reset: bool = False):
     import requests
     token = os.environ["CLOUDFLARE_API_TOKEN"]
     account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"]
@@ -150,6 +164,12 @@ def create_schema(dry_run: bool):
     url = _d1_url(account_id, db_id)
     headers = _headers(token)
     session = requests.Session()
+    if reset:
+        for stmt in [s.strip() for s in RESET_SQL.split(";") if s.strip()]:
+            ok = _execute(session, url, headers, stmt, dry_run)
+            if not ok:
+                raise RuntimeError(f"Reset failed: {stmt[:80]}")
+        print("  🗑️  Tables dropped")
     for stmt in [s.strip() for s in SCHEMA_SQL.split(";") if s.strip()]:
         ok = _execute(session, url, headers, stmt, dry_run)
         if not ok:
@@ -158,14 +178,16 @@ def create_schema(dry_run: bool):
 
 
 @app.local_entrypoint()
-def main(batch_size: int = 500, dry_run: bool = False, version: str = "web", voice_alias: str = "marcus"):
+def main(batch_size: int = 500, dry_run: bool = False, reset: bool = False, version: str = "web", voice_alias: str = "marcus"):
     db_path = f"{VOLUME_DATA_PATH}/{version}/{voice_alias}/audio_timestamps.db"
     print(f"\n📥 Importing audio_timestamps.db → D1")
     print(
-        f"   batch_size={batch_size}  dry_run={dry_run}  version={version}  voice={voice_alias}\n")
+        f"   batch_size={batch_size}  dry_run={dry_run}  reset={reset}  version={version}  voice={voice_alias}\n")
+    if reset:
+        print("⚠️  --reset will DROP and recreate both tables before importing.")
 
     print("📐 Creating schema...")
-    create_schema.remote(dry_run=dry_run)
+    create_schema.remote(dry_run=dry_run, reset=reset)
 
     tables = [
         ("verse_timestamps", ["verse_ref", "start_ms", "end_ms", "file_path"]),
@@ -175,7 +197,8 @@ def main(batch_size: int = 500, dry_run: bool = False, version: str = "web", voi
 
     print("\n🔄 Importing tables (parallel)...")
     results = list(import_table.starmap(
-        [(t, cols, batch_size, dry_run, db_path) for t, cols in tables]
+        [(t, cols, batch_size, dry_run, db_path, version, voice_alias)
+         for t, cols in tables]
     ))
 
     print(f"\n{'=' * 50}")
