@@ -51,6 +51,9 @@ function handleRoot(): Response {
       "GET /api/verses/:version/:book/:chapter/:verse_range/audio[?voice=]",
       "GET /api/chapters/:version/:book/:chapter/audio[?voice=]",
       "GET /audio/:version/:voice/:book/:chapter",
+      "GET /api/journeys",
+      "GET /api/journeys/:id/metadata",
+      "GET /api/journeys/:id/day/:day",
     ],
   });
 }
@@ -238,6 +241,61 @@ async function handleAudioHead(
   });
 }
 
+// ─── Journey handlers ───────────────────────────────────────────────────────────
+
+async function handleListJourneys(env: Env): Promise<Response> {
+  const rows = await env.DB
+    .prepare("SELECT id, title, description, icon FROM journeys ORDER BY rowid")
+    .all<{ id: string; title: string; description: string; icon: string }>();
+  return json(rows.results);
+}
+
+async function handleJourneyMetadata(env: Env, journeyId: string): Promise<Response> {
+  const row = await env.DB
+    .prepare(
+      `SELECT id, title, description, icon,
+              total_days, total_chapters, total_listening_time
+       FROM journeys WHERE id = ?`,
+    )
+    .bind(journeyId)
+    .first<{ id: string; title: string; description: string; icon: string; total_days: number; total_chapters: number; total_listening_time: string }>();
+  if (!row) return json({ error: `Journey '${journeyId}' not found` }, 404);
+  return json(row);
+}
+
+async function handleJourneyDay(env: Env, journeyId: string, day: number): Promise<Response> {
+  const rows = await env.DB
+    .prepare(
+      `SELECT j.total_days, jd.session, jd.book, jd.chapter, jd.duration_s
+       FROM journeys j
+       LEFT JOIN journey_days jd ON jd.journey_id = j.id AND jd.day = ?
+       WHERE j.id = ?
+       ORDER BY jd.session, jd.sort_order`,
+    )
+    .bind(day, journeyId)
+    .all<{ total_days: number; session: string | null; book: string | null; chapter: number | null; duration_s: number | null }>();
+
+  if (!rows.results.length) return json({ error: `Journey '${journeyId}' not found` }, 404);
+
+  const { total_days } = rows.results[0];
+  const chapters = rows.results.filter(r => r.session !== null) as { total_days: number; session: string; book: string; chapter: number; duration_s: number }[];
+
+  if (!chapters.length) {
+    return json({ error: `Day ${day} out of range (1\u2013${total_days})` }, 404);
+  }
+
+  const dayChapters = chapters.filter(r => r.session === "day").map(r => ({ book: r.book, chapter: r.chapter, duration_s: r.duration_s }));
+  const nightChapters = chapters.filter(r => r.session === "night").map(r => ({ book: r.book, chapter: r.chapter, duration_s: r.duration_s }));
+
+  const sessionObj = (chs: typeof dayChapters) => {
+    const total = Math.round(chs.reduce((s, c) => s + c.duration_s, 0) * 100) / 100;
+    const m = Math.floor(total / 60), sec = Math.floor(total % 60);
+    return { chapters: chs, total_duration: total, formatted_time: `${m}m ${sec}s` };
+  };
+
+  return json({ day, day_session: sessionObj(dayChapters), night_session: sessionObj(nightChapters) });
+}
+
 // ─── Main fetch handler ───────────────────────────────────────────────────────
 
 export default {
@@ -261,6 +319,17 @@ export default {
 
     if (path === "/") return handleRoot();
     if (path === "/api/health") return handleHealth(env);
+
+    // GET /api/journeys
+    if (path === "/api/journeys") return handleListJourneys(env);
+
+    // GET /api/journeys/:id/metadata
+    const journeyMetaMatch = path.match(/^\/api\/journeys\/([^/]+)\/metadata$/);
+    if (journeyMetaMatch) return handleJourneyMetadata(env, journeyMetaMatch[1]);
+
+    // GET /api/journeys/:id/day/:day
+    const journeyDayMatch = path.match(/^\/api\/journeys\/([^/]+)\/day\/(\d+)$/);
+    if (journeyDayMatch) return handleJourneyDay(env, journeyDayMatch[1], parseInt(journeyDayMatch[2], 10));
 
     // GET /api/verses/:version/:book/:chapter/:verse_range/audio
     const verseMatch = path.match(/^\/api\/verses\/([^/]+)\/([^/]+)\/(\d+)\/([^/]+)\/audio$/);
