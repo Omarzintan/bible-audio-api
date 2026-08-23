@@ -49,6 +49,7 @@ function handleRoot(): Response {
     endpoints: [
       "GET /api/health",
       "GET /api/verses/:version/:book/:chapter/:verse_range/audio[?voice=]",
+      "GET /api/chapters[?version=&voice=]",
       "GET /api/chapters/:version/:book/:chapter/audio[?voice=]",
       "GET /audio/:version/:voice/:book/:chapter",
       "GET /api/journeys",
@@ -127,6 +128,29 @@ async function handleVerseAudio(
     verses: verseRows.results,
     words: wordRows.results,
   });
+}
+
+async function handleAllChapterDurations(
+  env: Env,
+  version: string,
+  voice: string,
+): Promise<Response> {
+  const rows = await env.DB
+    .prepare(
+      `SELECT
+         substr(verse_ref, 1, instr(verse_ref, '.') - 1) AS book,
+         CAST(substr(verse_ref, instr(verse_ref, '.') + 1,
+              instr(substr(verse_ref, instr(verse_ref, '.') + 1), '.') - 1
+         ) AS INTEGER) AS chapter,
+         ROUND((MAX(end_ms) - MIN(start_ms)) / 1000.0, 2) AS duration_s
+       FROM verse_timestamps
+       WHERE version = ? AND voice = ?
+       GROUP BY book, chapter
+       ORDER BY book, chapter`,
+    )
+    .bind(version, voice)
+    .all<{ book: string; chapter: number; duration_s: number }>();
+  return json(rows.results);
 }
 
 async function handleChapterAudio(
@@ -337,6 +361,13 @@ export default {
       const [, version, book, chapter, verseRange] = verseMatch;
       const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
       return handleVerseAudio(env, version, book, chapter, verseRange, voice, url.origin);
+    }
+
+    // GET /api/chapters?version=&voice=  (all chapter durations)
+    if (path === "/api/chapters") {
+      const version = url.searchParams.get("version") ?? "kjv";
+      const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
+      return handleAllChapterDurations(env, version, voice);
     }
 
     // GET /api/chapters/:version/:book/:chapter/audio

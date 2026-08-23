@@ -96,7 +96,37 @@ Use `HEAD` to get file size before streaming.
 
 ---
 
-### 4. Health Check
+### 4. All Chapter Durations
+```
+GET /api/chapters?version={version}&voice={voice}
+```
+Returns a flat list of `{book, chapter, duration_s}` for every chapter in a version. Used to build journey schedules or display reading time estimates.
+
+**Query params:**
+- `version` — optional, defaults to `kjv`
+- `voice` — optional, defaults to `marcus` (**must pass `voice=default` for KJV**)
+
+**Example:**
+```
+GET /api/chapters?version=kjv&voice=default
+GET /api/chapters?version=web
+```
+
+**Response:**
+```json
+[
+  { "book": "1chr", "chapter": 1, "duration_s": 312.44 },
+  { "book": "1chr", "chapter": 2, "duration_s": 289.12 },
+  ...
+  { "book": "zeph", "chapter": 3, "duration_s": 231.06 }
+]
+```
+
+Books are ordered alphabetically, chapters numerically within each book. Returns `[]` if the version/voice combination has no data.
+
+---
+
+### 5. Health Check
 ```
 GET /api/health
 ```
@@ -106,7 +136,7 @@ GET /api/health
 
 ---
 
-### 5. List Journeys
+### 6. List Journeys
 ```
 GET /api/journeys
 ```
@@ -122,7 +152,7 @@ Returns the catalog of all available journeys.
 
 ---
 
-### 6. Journey Metadata
+### 7. Journey Metadata
 ```
 GET /api/journeys/{id}/metadata
 ```
@@ -148,7 +178,7 @@ GET /api/journeys/psalms/metadata
 
 ---
 
-### 7. Journey Day
+### 8. Journey Day
 ```
 GET /api/journeys/{id}/day/{day}
 ```
