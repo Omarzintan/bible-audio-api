@@ -106,6 +106,87 @@ GET /api/health
 
 ---
 
+### 5. List Journeys
+```
+GET /api/journeys
+```
+Returns the catalog of all available journeys.
+
+**Response:**
+```json
+[
+  { "id": "psalms", "title": "The Psalms", "description": "A journey through the Psalms, morning and evening", "icon": "auto_stories" },
+  { "id": "whole_bible_balanced", "title": "The Whole Bible", "description": "A balanced journey through the entire Bible", "icon": "menu_book" }
+]
+```
+
+---
+
+### 6. Journey Metadata
+```
+GET /api/journeys/{id}/metadata
+```
+Returns full metadata for a single journey.
+
+**Example:**
+```
+GET /api/journeys/psalms/metadata
+```
+
+**Response:**
+```json
+{
+  "id": "psalms",
+  "title": "The Psalms",
+  "description": "A journey through the Psalms, morning and evening",
+  "icon": "auto_stories",
+  "total_days": 13,
+  "total_chapters": 150,
+  "total_listening_time": "2h 17m 4s"
+}
+```
+
+---
+
+### 7. Journey Day
+```
+GET /api/journeys/{id}/day/{day}
+```
+Returns the day and night reading sessions for a specific day of a journey.
+
+**Example:**
+```
+GET /api/journeys/psalms/day/1
+```
+
+**Response:**
+```json
+{
+  "day": 1,
+  "day_session": {
+    "chapters": [
+      { "book": "ps", "chapter": 1, "duration_s": 62.5 },
+      { "book": "ps", "chapter": 2, "duration_s": 55.1 }
+    ],
+    "total_duration": 612.3,
+    "formatted_time": "10m 12s"
+  },
+  "night_session": {
+    "chapters": [
+      { "book": "ps", "chapter": 12, "duration_s": 48.9 }
+    ],
+    "total_duration": 598.7,
+    "formatted_time": "9m 58s"
+  }
+}
+```
+
+**Error responses:**
+- `404` — journey ID not found
+- `404` — day out of range (includes valid range in message)
+
+---
+
 ## Versions & Book IDs
 
 | Version | Voice | Book ID example (John) | Notes |
