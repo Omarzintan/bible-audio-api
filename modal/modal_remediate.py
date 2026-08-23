@@ -177,6 +177,7 @@ def remediate_chapter(
     use_turbo:         bool = False,
     chunk_size:        int = 120,
     tts_backend:       str = "chatterbox",
+    skip_audio:        bool = False,
 ) -> dict:
     """
     Remediate a faulty chapter by delegating fully to the TTS generation
@@ -225,11 +226,12 @@ def remediate_chapter(
                 "reason": f"audio not found: {chapter_audio_path}"}
 
     if dry_run:
-        print(f"  ℹ️  Dry run — would regenerate {book_id}.{chapter} "
+        action = "re-align (skip audio)" if skip_audio else "regenerate"
+        print(f"  ℹ️  Dry run — would {action} {book_id}.{chapter} "
               f"(audio={chapter_audio_path})")
         return {"status": "dry_run", "book_id": book_id, "chapter": chapter}
 
-    # --- 2. Regenerate via the TTS pipeline (same path as initial generation) ---
+    # --- 2. Run via the TTS pipeline (regen or alignment-only) ---
     resolved_prompt = audio_prompt_path or os.path.join(
         VOLUME_VOICES_PATH, "Marcus.wav")
     config = {
@@ -247,11 +249,12 @@ def remediate_chapter(
         "chatterbox_use_turbo":         use_turbo,
         "chatterbox_chunk_size":        chunk_size,
         "skip_existing":                False,
-        "regenerate_existing_audio":    True,
+        "regenerate_existing_audio":    not skip_audio,
         "parallel_processing":          False,
         "max_concurrent":               1,
     }
-    print(f"  🎙️  Running {tts_backend} pipeline for {book_id}.{chapter}...")
+    action = "re-aligning" if skip_audio else "regenerating"
+    print(f"  🎙️  {action.capitalize()} {book_id}.{chapter}...")
     try:
         run_with_config(config)
     except Exception as exc:
@@ -326,6 +329,7 @@ def main(
     use_turbo:         bool = False,
     chunk_size:        int = 120,
     tts_backend:       str = "chatterbox",
+    skip_audio:        bool = False,     # only re-run forced alignment
     limit:             int = 0,          # 0 = no limit
     # one-off: target a specific chapter
     book:              Optional[str] = None,
@@ -419,6 +423,7 @@ def main(
             use_turbo,
             chunk_size,
             tts_backend,
+            skip_audio,
         )
         for t in targets
     ]
