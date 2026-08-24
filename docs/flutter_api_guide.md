@@ -10,7 +10,7 @@
 ```
 GET /api/chapters/{version}/{book}/{chapter}/audio?voice={voice}
 ```
-Returns all verse timestamps for a chapter, plus the audio file URL.
+Returns all verse and word-level timestamps for a chapter, plus the audio file URL and chapter `start_ms`/`end_ms`.
 
 **Query params:**
 - `voice` — optional, defaults to `marcus`
@@ -28,9 +28,15 @@ GET /api/chapters/web/jhn/3/audio
   "book": "john",
   "chapter": 3,
   "verse_count": 36,
+  "start_ms": 0,
+  "end_ms": 212120,
   "verses": [
     { "verse_ref": "john.3.1", "start_ms": 0, "end_ms": 4200 },
     { "verse_ref": "john.3.2", "start_ms": 4200, "end_ms": 9100 }
+  ],
+  "words": [
+    { "verse_ref": "john.3.1", "word": "Now", "start_ms": 2060, "end_ms": 2380, "word_index": 0 },
+    { "verse_ref": "john.3.1", "word": "there", "start_ms": 2380, "end_ms": 2590, "word_index": 1 }
   ]
 }
 ```

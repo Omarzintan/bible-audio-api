@@ -161,26 +161,43 @@ async function handleChapterAudio(
   voice: string,
   origin: string,
 ): Promise<Response> {
-  const verseRows = await env.DB
-    .prepare(
-      `SELECT verse_ref, start_ms, end_ms
-       FROM verse_timestamps
-       WHERE version = ? AND voice = ? AND verse_ref LIKE ?
-       ORDER BY start_ms`,
-    )
-    .bind(version, voice, `${book}.${chapter}.%`)
-    .all<{ verse_ref: string; start_ms: number; end_ms: number }>();
+  const [verseRows, wordRows] = await Promise.all([
+    env.DB
+      .prepare(
+        `SELECT verse_ref, start_ms, end_ms
+         FROM verse_timestamps
+         WHERE version = ? AND voice = ? AND verse_ref LIKE ?
+         ORDER BY start_ms`,
+      )
+      .bind(version, voice, `${book}.${chapter}.%`)
+      .all<{ verse_ref: string; start_ms: number; end_ms: number }>(),
+    env.DB
+      .prepare(
+        `SELECT verse_ref, word, start_ms, end_ms, word_index
+         FROM word_timestamps
+         WHERE version = ? AND voice = ? AND verse_ref LIKE ?
+         ORDER BY start_ms, word_index`,
+      )
+      .bind(version, voice, `${book}.${chapter}.%`)
+      .all<{ verse_ref: string; word: string; start_ms: number; end_ms: number; word_index: number }>(),
+  ]);
 
   if (!verseRows.results.length) {
     return json({ error: `No timestamps found for ${book} chapter ${chapter}` }, 404);
   }
+
+  const startMs = Math.min(...verseRows.results.map(v => v.start_ms));
+  const endMs = Math.max(...verseRows.results.map(v => v.end_ms));
 
   return json({
     audio_url: audioUrl(origin, version, voice, book, chapter),
     book,
     chapter: parseInt(chapter),
     verse_count: verseRows.results.length,
+    start_ms: startMs,
+    end_ms: endMs,
     verses: verseRows.results,
+    words: wordRows.results,
   });
 }
 
