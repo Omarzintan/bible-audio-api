@@ -136,3 +136,108 @@ def get_books(version: str) -> list:
     """Return ordered list of book IDs for a given Bible version."""
     id_map = BOOK_IDS.get(version, BOOK_IDS["kjv"])
     return list(id_map.values())
+
+
+SPOKEN_BOOK_NAMES = {
+    "genesis": "Genesis",
+    "exodus": "Exodus",
+    "leviticus": "Leviticus",
+    "numbers": "Numbers",
+    "deuteronomy": "Deuteronomy",
+    "joshua": "Joshua",
+    "judges": "Judges",
+    "ruth": "Ruth",
+    "1samuel": "First Samuel",
+    "2samuel": "Second Samuel",
+    "1kings": "First Kings",
+    "2kings": "Second Kings",
+    "1chronicles": "First Chronicles",
+    "2chronicles": "Second Chronicles",
+    "ezra": "Ezra",
+    "nehemiah": "Nehemiah",
+    "esther": "Esther",
+    "job": "Job",
+    "psalms": "Psalm",
+    "proverbs": "Proverbs",
+    "ecclesiastes": "Ecclesiastes",
+    "songofsolomon": "Song of Solomon",
+    "isaiah": "Isaiah",
+    "jeremiah": "Jeremiah",
+    "lamentations": "Lamentations",
+    "ezekiel": "Ezekiel",
+    "daniel": "Daniel",
+    "hosea": "Hosea",
+    "joel": "Joel",
+    "amos": "Amos",
+    "obadiah": "Obadiah",
+    "jonah": "Jonah",
+    "micah": "Micah",
+    "nahum": "Nahum",
+    "habakkuk": "Habakkuk",
+    "zephaniah": "Zephaniah",
+    "haggai": "Haggai",
+    "zechariah": "Zechariah",
+    "malachi": "Malachi",
+    "matthew": "Matthew",
+    "mark": "Mark",
+    "luke": "Luke",
+    "john": "John",
+    "acts": "Acts",
+    "romans": "Romans",
+    "1corinthians": "First Corinthians",
+    "2corinthians": "Second Corinthians",
+    "galatians": "Galatians",
+    "ephesians": "Ephesians",
+    "philippians": "Philippians",
+    "colossians": "Colossians",
+    "1thessalonians": "First Thessalonians",
+    "2thessalonians": "Second Thessalonians",
+    "1timothy": "First Timothy",
+    "2timothy": "Second Timothy",
+    "titus": "Titus",
+    "philemon": "Philemon",
+    "hebrews": "Hebrews",
+    "james": "James",
+    "1peter": "First Peter",
+    "2peter": "Second Peter",
+    "1john": "First John",
+    "2john": "Second John",
+    "3john": "Third John",
+    "jude": "Jude",
+    "revelation": "Revelation",
+}
+
+
+def get_spoken_book_title(book_id_or_name: str, version: str = "web") -> str:
+    """
+    Resolve a book ID or name to its spoken title.
+    Ensures numbered books are spoken as 'First Peter', 'Third John', etc.
+    """
+    clean = book_id_or_name.lower().replace(" ", "")
+
+    # Direct match in canonical spoken names
+    if clean in SPOKEN_BOOK_NAMES:
+        return SPOKEN_BOOK_NAMES[clean]
+
+    # Look up via version book ID map
+    for ver in (version, "web", "kjv"):
+        id_map = BOOK_IDS.get(ver, {})
+        for canonical, b_id in id_map.items():
+            if b_id.lower() == clean or canonical == clean:
+                return SPOKEN_BOOK_NAMES.get(canonical, canonical.title())
+
+    return book_id_or_name.title()
+
+
+def format_chapter_announcement(book_id: str, chapter_num: int, version: str = "web") -> str:
+    """
+    Format standard spoken chapter announcement.
+    e.g.:
+      '1pe', 1 -> 'First Peter, Chapter 1.'
+      '3jn', 1 -> 'Third John, Chapter 1.'
+      'psa', 23 -> 'Psalm 23.'
+    """
+    spoken_title = get_spoken_book_title(book_id, version=version)
+    if spoken_title == "Psalm":
+        return f"Psalm {chapter_num}."
+    return f"{spoken_title}, Chapter {chapter_num}."

@@ -20,7 +20,7 @@ from sqlalchemy.orm import sessionmaker
 from src.database import get_chapter_verses_from_db, save_chapter_timestamps
 from src.forced_alignment import _blocking_get_forced_alignment, create_verse_timestamps
 from src.pipeline_config import GenerationConfig
-from src.text_utils import BOUNDARY_END, QUOTE_START, compute_wer, normalize_text
+from src.text_utils import BOUNDARY_END, QUOTE_START, compute_wer, normalize_text, prepare_chapter_text
 from src.tts.elevenlabs import ElevenLabsTTS
 
 logger = logging.getLogger(__name__)
@@ -247,13 +247,21 @@ def process_chapter(
     full_audio_path = config.get_audio_full_path(
         book_id, chapter_num, base_audio_path=base_audio_path)
     rel_audio_path = config.get_audio_rel_path(book_id, chapter_num)
-    full_text = " ".join(verses)
+
+    # Prepare exact text with announcement (e.g. "First Peter, Chapter 1.")
+    full_text, sanitized_verses, announcement = prepare_chapter_text(
+        verses=verses,
+        book_id=book_id,
+        chapter_num=chapter_num,
+        version=config.bible_version,
+        include_announcement=True,
+    )
 
     # 2. Audio Synthesis
     if not config.realign_only:
         synthesize_chapter_audio(
             config=config,
-            verses=verses,
+            verses=full_text,
             output_m4a_path=full_audio_path,
             api_key=api_key,
         )
@@ -270,14 +278,15 @@ def process_chapter(
     timestamps_data = align_chapter(
         audio_path=full_audio_path,
         full_text=full_text,
-        verses=verses,
+        verses=sanitized_verses,
         book_id=book_id,
         chapter_num=chapter_num,
         rel_audio_path=rel_audio_path,
     )
 
     # 4. Inline Validation
-    val_report = validate_chapter_alignment(verses, timestamps_data, config)
+    val_report = validate_chapter_alignment(
+        sanitized_verses, timestamps_data, config)
     qa_status = "passed" if val_report["passed"] else "flagged"
 
     # 5. Persist timestamps to SQLite

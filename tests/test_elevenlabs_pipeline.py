@@ -172,3 +172,64 @@ def test_database_chapter_helpers(tmp_path):
     assert len(v_rows) == 1
     assert v_rows[0][0] == "jas.1.1"
     assert len(w_rows) == 2
+
+
+def test_spoken_announcements_and_preprocessing():
+    from src.books import get_spoken_book_title, format_chapter_announcement
+    from src.text_utils import prepare_chapter_text, sanitize_verse_text
+    from src.forced_alignment import create_verse_timestamps
+
+    # 1. Numbered books check
+    assert get_spoken_book_title("1pe") == "First Peter"
+    assert get_spoken_book_title("1 Peter") == "First Peter"
+    assert get_spoken_book_title("2pe") == "Second Peter"
+    assert get_spoken_book_title("1jn") == "First John"
+    assert get_spoken_book_title("3jn") == "Third John"
+    assert get_spoken_book_title("1sa") == "First Samuel"
+    assert get_spoken_book_title("2ch") == "Second Chronicles"
+    assert get_spoken_book_title("psa") == "Psalm"
+
+    # 2. Announcements check
+    assert format_chapter_announcement("1pe", 1) == "First Peter, Chapter 1."
+    assert format_chapter_announcement("3jn", 1) == "Third John, Chapter 1."
+    assert format_chapter_announcement("psa", 23) == "Psalm 23."
+
+    # 3. Text sanitization
+    raw_verse = "Peter, an apostle (of Jesus Christ) [the Lord]."
+    cleaned = sanitize_verse_text(raw_verse)
+    assert "(" not in cleaned and ")" not in cleaned
+    assert "[" not in cleaned and "]" not in cleaned
+
+    # 4. prepare_chapter_text
+    full_text, sanitized_verses, announcement = prepare_chapter_text(
+        verses=[raw_verse],
+        book_id="1pe",
+        chapter_num=1,
+        version="web",
+        include_announcement=True,
+    )
+    assert announcement == "First Peter, Chapter 1."
+    assert full_text.startswith("First Peter, Chapter 1. Peter, an apostle")
+
+    # 5. Forced alignment ignores announcement prefix for verse timestamps
+    simulated_words = [
+        {"text": "First", "start": 0.1, "end": 0.5},
+        {"text": "Peter,", "start": 0.6, "end": 1.0},
+        {"text": "Chapter", "start": 1.1, "end": 1.5},
+        {"text": "1.", "start": 1.6, "end": 1.9},
+        {"text": "Peter,", "start": 2.3, "end": 2.7},
+        {"text": "an", "start": 2.8, "end": 2.9},
+        {"text": "apostle", "start": 3.0, "end": 3.4},
+        {"text": "of", "start": 3.5, "end": 3.6},
+        {"text": "Jesus", "start": 3.7, "end": 4.0},
+        {"text": "Christ", "start": 4.1, "end": 4.4},
+        {"text": "the", "start": 4.5, "end": 4.7},
+        {"text": "Lord.", "start": 4.8, "end": 5.2},
+    ]
+    alignment_data = {"words": simulated_words}
+    mapped = create_verse_timestamps(
+        alignment_data, sanitized_verses, "1pe", 1, "audio.m4a")
+    verse_1 = mapped["verse_timestamps"][0]
+    # Verse 1 should start after announcement (~2300ms)
+    assert verse_1["start_ms"] == 2300
+    assert verse_1["words"][0]["word"] == "Peter,"
