@@ -2,10 +2,11 @@ from sqlalchemy import create_engine, Column, String, Integer, Float, Enum, Fore
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from src.config import settings
-from src.config import settings
 import enum
 import uuid
 import os
+import sqlite3
+from typing import Any, Dict, List, Optional, Union
 
 Base = declarative_base()
 
@@ -123,3 +124,67 @@ def get_verse_with_words(session, verse_ref: str):
     if verse:
         verse.words = get_word_timestamps_for_verse(session, verse_ref)
     return verse
+
+
+def get_chapter_verses_from_db(bible_db_path: str, book_id: str, chapter_num: int) -> List[str]:
+    """Retrieve canonical verse texts from bible.db for a given chapter."""
+    if not os.path.exists(bible_db_path):
+        raise FileNotFoundError(f"Bible database not found at {bible_db_path}")
+
+    conn = sqlite3.connect(bible_db_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT text FROM verses WHERE book_id=? AND chapter_num=? ORDER BY verse_num ASC",
+            (book_id.lower(), chapter_num),
+        )
+        rows = cursor.fetchall()
+        return [r[0] for r in rows]
+    finally:
+        conn.close()
+
+
+def save_chapter_timestamps(
+    engine_or_db_path: Union[str, Any],
+    timestamps_data: Dict[str, Any],
+    qa_status: str = "passed",
+) -> None:
+    """Save both verse and word timestamps to database using SQLAlchemy."""
+    if isinstance(engine_or_db_path, str):
+        db_path = engine_or_db_path.replace("sqlite:///", "")
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        engine = create_engine(f"sqlite:///{db_path}")
+        Base.metadata.create_all(engine)
+    else:
+        engine = engine_or_db_path
+
+    session = get_session(engine)
+    try:
+        for verse_data in timestamps_data.get("verse_timestamps", []):
+            verse_ref = verse_data["verse_ref"]
+            existing = session.query(VerseTimestamp).filter_by(
+                verse_ref=verse_ref).first()
+            if existing:
+                existing.file_path = verse_data["file_path"]
+                existing.start_ms = verse_data["start_ms"]
+                existing.end_ms = verse_data["end_ms"]
+                existing.qa_status = verse_data.get("qa_status", qa_status)
+            else:
+                verse_timestamp = VerseTimestamp(
+                    verse_ref=verse_data["verse_ref"],
+                    file_path=verse_data["file_path"],
+                    start_ms=verse_data["start_ms"],
+                    end_ms=verse_data["end_ms"],
+                    qa_status=verse_data.get("qa_status", qa_status),
+                )
+                session.add(verse_timestamp)
+
+            if "words" in verse_data:
+                save_word_timestamps(session, verse_ref, verse_data["words"])
+
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()

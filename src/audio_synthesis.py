@@ -5,8 +5,7 @@ Uses a pluggable TTSBackend for audio generation and the forced_alignment
 module for timestamp extraction. Swap the backend without touching this file.
 """
 
-from src.database import init_database, get_session, VerseTimestamp
-from src.database import save_word_timestamps
+from src.database import init_database, get_session, VerseTimestamp, save_word_timestamps, save_chapter_timestamps
 import asyncio
 import os
 import sys
@@ -193,54 +192,11 @@ class AudioSynthesis:
 
     def save_timestamps_to_database(self, timestamps_data: dict):
         """Save both verse and word timestamps to database using SQLAlchemy"""
-
-        # Initialize database - use version-specific path
         engine = init_database(
             self.version, voice_alias=self._get_voice_alias() or None)
-        session = get_session(engine)
-
-        try:
-            # Save verse timestamps with proper merge handling
-            for verse_data in timestamps_data["verse_timestamps"]:
-                verse_ref = verse_data["verse_ref"]
-
-                # Check if record already exists by verse_ref
-                existing = session.query(VerseTimestamp).filter_by(
-                    verse_ref=verse_ref).first()
-
-                if existing:
-                    # Update existing record
-                    existing.file_path = verse_data["file_path"]
-                    existing.start_ms = verse_data["start_ms"]
-                    existing.end_ms = verse_data["end_ms"]
-                    existing.qa_status = verse_data.get("qa_status", "passed")
-                    verse_timestamp = existing
-                else:
-                    # Create new record
-                    verse_timestamp = VerseTimestamp(
-                        verse_ref=verse_data["verse_ref"],
-                        file_path=verse_data["file_path"],
-                        start_ms=verse_data["start_ms"],
-                        end_ms=verse_data["end_ms"],
-                        qa_status=verse_data.get("qa_status", "passed")
-                    )
-                    session.add(verse_timestamp)
-
-                # Save word timestamps for this verse
-                if "words" in verse_data:
-                    save_word_timestamps(
-                        session, verse_data["verse_ref"], verse_data["words"])
-
-            session.commit()
-            print(
-                f"✅ Saved {timestamps_data['total_verses']} verses and {timestamps_data['total_words']} words to database")
-
-        except Exception as e:
-            session.rollback()
-            print(f"❌ Error saving timestamps to database: {e}")
-            raise
-        finally:
-            session.close()
+        save_chapter_timestamps(engine, timestamps_data)
+        print(
+            f"✅ Saved {timestamps_data['total_verses']} verses and {timestamps_data['total_words']} words to database")
 
     def _synthesize_long_chapter(self, book_id: str, chapter_num: int, verses: List[str]) -> Dict:
         """

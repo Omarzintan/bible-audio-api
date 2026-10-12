@@ -54,6 +54,8 @@ data/**/*.db
 # Logs
 *.log
 *.json
+!configs/*.json
+!configs/**/*.json
 final_bible_audit_report.txt
 modal_verify_audio.txt
 

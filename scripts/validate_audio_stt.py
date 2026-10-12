@@ -24,6 +24,7 @@ import json
 import argparse
 from src.stt.base import STTBackend
 from src.llm_judge.base import LLMJudgeBackend
+from src.text_utils import BOUNDARY_END as _BOUNDARY_END, QUOTE_START as _QUOTE_START, compute_wer, normalize_text as _normalize
 import os
 import sys
 
@@ -35,29 +36,6 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # ---------------------------------------------------------------------------
 
 Issue = Dict  # {verse_ref, expected, actual, wer, detail}
-
-_BOUNDARY_END = re.compile(r'[.!?;]\s*[\'"\u2019\u201d]?\s*$')
-_QUOTE_START = re.compile(r'^["\'\u2018\u201c]')
-
-
-def _normalize(text: str) -> List[str]:
-    """Lowercase, strip punctuation, split into words."""
-    return re.sub(r"[^\w\s]", "", text.lower()).split()
-
-
-def compute_wer(reference: str, hypothesis: str) -> float:
-    """Word Error Rate = edit_distance(ref, hyp) / len(ref)."""
-    ref, hyp = _normalize(reference), _normalize(hypothesis)
-    if not ref:
-        return 0.0 if not hyp else 1.0
-    n, m = len(ref), len(hyp)
-    dp = list(range(m + 1))
-    for i in range(1, n + 1):
-        prev, dp[0] = dp[0], i
-        for j in range(1, m + 1):
-            prev, dp[j] = dp[j], prev if ref[i-1] == hyp[j -
-                                                         1] else 1 + min(prev, dp[j], dp[j-1])
-    return dp[m] / n
 
 
 def get_db_path(version: str, voice_alias: str) -> str:
@@ -243,7 +221,7 @@ def check_chapter_db(conn: sqlite3.Connection, book_id: str, chapter: int,
                           (f"  gaps=[{', '.join(gap_flags)}]" if gap_flags else "") +
                           (f"  short=[{', '.join(dur_flags)}]" if dur_flags else "") +
                           (f"  ghost=[{', '.join(ghost_flags)}]" if ghost_flags else ""),
-            })
+                          })
 
     return issues
 

@@ -7,7 +7,27 @@ For book IDs and groupings see [Bible Book Groups](./bible_book_groups.md).
 
 ---
 
-## Commands
+## Ultra-Lean ElevenLabs Pipeline (Recommended)
+
+Production generation runs directly via ElevenLabs TTS and forced alignment on lightweight Modal CPU containers with config files.
+
+```bash
+# 1. Preview chapters to generate (dry run)
+modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end} --dry-run
+
+# 2. Run generation (chapter-level fan-out, automatic skip of complete chapters)
+modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end}
+
+# 3. Targeted chapter regeneration (if needed)
+modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --book {book} --chapter {chapter} --force
+
+# 4. Re-align only (reuse audio, free of TTS cost)
+modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --book {book} --chapter {chapter} --realign-only
+```
+
+---
+
+## Legacy Chatterbox (GPU) Pipeline (Archived)
 
 Replace `{start}` and `{end}` with the book IDs for the group you are working on.
 

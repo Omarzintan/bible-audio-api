@@ -65,6 +65,7 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+        extra = "ignore"
 
 
 # Create settings instance - this will work even if env vars are missing

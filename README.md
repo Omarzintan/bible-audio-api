@@ -55,7 +55,8 @@ generate → validate → rerun-skips → auto-review → [remediate → re-vali
 
 | Script | Purpose |
 |--------|---------|
-| `modal/modal_generate_chatterbox.py` | Generate chapter audio with Chatterbox TTS on GPU |
+| `modal/modal_generate_elevenlabs.py` | Ultra-lean CPU generation with ElevenLabs TTS + forced alignment |
+| `modal/modal_generate_chatterbox.py` | Generate chapter audio with Chatterbox TTS on GPU (legacy) |
 | `modal/modal_validate_tts.py` | STT transcription + LLM judge; writes results to `faults.db` |
 | `modal/modal_remediate.py` | Re-generate faulted chapters and update timestamps DB |
 | `modal/modal_verify_audio.py` | Verify all expected M4A files exist in the Modal volume |
