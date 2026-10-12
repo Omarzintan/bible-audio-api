@@ -35,6 +35,7 @@ class GenerationConfig(BaseModel):
     skip_existing: bool = True
     force: bool = False
     realign_only: bool = False
+    upload_to_r2: bool = False
 
     # Validation Thresholds
     wer_threshold: float = 0.02
@@ -73,3 +74,7 @@ class GenerationConfig(BaseModel):
             "AUDIO_STORAGE_PATH", "./audio")
         rel = self.get_audio_rel_path(book_id, chapter_num, ext)
         return os.path.join(base, rel)
+
+    def get_r2_key(self, book_id: str, chapter_num: int, ext: str = "m4a") -> str:
+        """R2 object key: audio/{version}/{voice_alias}/{book}/{filename}"""
+        return f"audio/{self.bible_version}/{self.voice_alias}/{book_id}/{book_id}_{chapter_num}.{ext}"

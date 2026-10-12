@@ -15,8 +15,11 @@ Production generation runs directly via ElevenLabs TTS and forced alignment on l
 # 1. Preview chapters to generate (dry run)
 modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end} --dry-run
 
-# 2. Run generation (chapter-level fan-out, automatic skip of complete chapters)
+# 2. Run generation (saves to Modal volume)
 modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end}
+
+# 2b. Run generation AND upload directly to Cloudflare R2
+modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end} --upload-r2
 
 # 3. Targeted chapter regeneration (if needed)
 modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --book {book} --chapter {chapter} --force

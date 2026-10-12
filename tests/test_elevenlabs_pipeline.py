@@ -233,3 +233,16 @@ def test_spoken_announcements_and_preprocessing():
     # Verse 1 should start after announcement (~2300ms)
     assert verse_1["start_ms"] == 2300
     assert verse_1["words"][0]["word"] == "Peter,"
+
+
+def test_r2_key_and_config():
+    from src.pipeline_config import GenerationConfig
+    config = GenerationConfig(
+        bible_version="web",
+        voice_alias="marcus",
+        voice_id="test_voice",
+        upload_to_r2=True,
+    )
+    assert config.upload_to_r2 is True
+    r2_key = config.get_r2_key("jas", 1)
+    assert r2_key == "audio/web/marcus/jas/jas_1.m4a"

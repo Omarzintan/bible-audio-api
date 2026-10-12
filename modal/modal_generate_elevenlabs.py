@@ -43,6 +43,7 @@ image = (
         "pydantic",
         "requests",
         "tqdm",
+        "boto3",
     )
     .add_local_dir("src", remote_path="/app/src")
     .add_local_dir("configs", remote_path="/app/configs")
@@ -65,7 +66,10 @@ app = modal.App("bible-audio-elevenlabs", image=image)
         VOLUME_DATA_PATH: data_volume,
         VOLUME_AUDIO_PATH: audio_volume,
     },
-    secrets=[modal.Secret.from_name("elevenlabs")],
+    secrets=[
+        modal.Secret.from_name("elevenlabs"),
+        modal.Secret.from_name("r2-credentials"),
+    ],
     timeout=600,
 )
 def generate_chapter_task(
@@ -131,6 +135,20 @@ def generate_chapter_task(
     audio_volume.commit()
     data_volume.commit()
 
+    # Upload directly to Cloudflare R2 if enabled in config
+    if config.upload_to_r2 and result.get("status") in ("completed", "flagged"):
+        from src.r2_utils import upload_file_to_r2
+        full_audio_path = config.get_audio_full_path(
+            book_id, chapter_num, base_audio_path=VOLUME_AUDIO_PATH)
+        r2_key = config.get_r2_key(book_id, chapter_num)
+        uploaded = upload_file_to_r2(full_audio_path, r2_key)
+        result["r2_uploaded"] = uploaded
+        if uploaded:
+            print(f"  ☁️  [{book_id} {chapter_num}] Uploaded to R2: {r2_key}")
+        else:
+            print(
+                f"  ⚠️  [{book_id} {chapter_num}] Failed to upload to R2: {r2_key}")
+
     return result
 
 
@@ -193,6 +211,7 @@ def main(
     skip_existing: bool = True,
     force: bool = False,
     realign_only: bool = False,
+    upload_r2: bool = False,
     concurrency_limit: Optional[int] = None,
     dry_run: bool = False,
 ):
@@ -208,6 +227,8 @@ def main(
         "force": force,
         "realign_only": realign_only,
     }
+    if upload_r2:
+        overrides["upload_to_r2"] = True
     if concurrency_limit:
         overrides["concurrency_limit"] = concurrency_limit
     if start_book:
@@ -270,6 +291,7 @@ def main(
     print(f"   Skip Existing     : {gen_config.skip_existing}")
     print(f"   Force Rerun       : {gen_config.force}")
     print(f"   Realign Only      : {gen_config.realign_only}")
+    print(f"   Upload to R2      : {gen_config.upload_to_r2}")
     print(f"   Container Type    : CPU (Debian Slim)\n")
 
     if dry_run:
