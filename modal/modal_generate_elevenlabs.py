@@ -227,6 +227,7 @@ def main(
     skip_existing: bool = True,
     force: bool = False,
     realign_only: bool = False,
+    alignment_mode: Optional[str] = None,
     upload_r2: bool = False,
     min_quota_chars: Optional[int] = None,
     concurrency_limit: Optional[int] = None,
@@ -244,6 +245,8 @@ def main(
         "force": force,
         "realign_only": realign_only,
     }
+    if alignment_mode:
+        overrides["alignment_mode"] = alignment_mode
     if upload_r2:
         overrides["upload_to_r2"] = True
     if min_quota_chars is not None:
@@ -310,6 +313,7 @@ def main(
     print(f"   Skip Existing     : {gen_config.skip_existing}")
     print(f"   Force Rerun       : {gen_config.force}")
     print(f"   Realign Only      : {gen_config.realign_only}")
+    print(f"   Alignment Mode    : {gen_config.alignment_mode}")
     if gen_config.min_quota_characters is not None:
         print(
             f"   Min Quota Barrier : {gen_config.min_quota_characters:,} characters")

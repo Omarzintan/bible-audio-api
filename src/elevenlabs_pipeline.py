@@ -317,15 +317,11 @@ def process_chapter(
         include_announcement=True,
     )
 
-    # 2. Audio Synthesis
-    if not config.realign_only:
-        synthesize_chapter_audio(
-            config=config,
-            verses=full_text,
-            output_m4a_path=full_audio_path,
-            api_key=api_key,
-        )
-    else:
+    # 2 & 3. Synthesis & Alignment
+    tts = build_elevenlabs_tts(config, api_key=api_key)
+
+    if config.realign_only:
+        # Re-alignment only: existing audio must exist, use standalone forced alignment
         if not os.path.exists(full_audio_path):
             return {
                 "book": book_id,
@@ -333,16 +329,39 @@ def process_chapter(
                 "status": "error",
                 "message": f"Cannot realign: audio file missing at {full_audio_path}",
             }
-
-    # 3. Forced Alignment
-    timestamps_data = align_chapter(
-        audio_path=full_audio_path,
-        full_text=full_text,
-        verses=sanitized_verses,
-        book_id=book_id,
-        chapter_num=chapter_num,
-        rel_audio_path=rel_audio_path,
-    )
+        timestamps_data = align_chapter(
+            audio_path=full_audio_path,
+            full_text=full_text,
+            verses=sanitized_verses,
+            book_id=book_id,
+            chapter_num=chapter_num,
+            rel_audio_path=rel_audio_path,
+        )
+    elif config.alignment_mode == "builtin":
+        # Builtin mode: single-pass synthesis with timestamps (0 extra credits)
+        _, raw_alignment = tts.synthesize_with_timestamps(
+            text=full_text,
+            output_path=full_audio_path,
+        )
+        timestamps_data = create_verse_timestamps(
+            alignment_data=raw_alignment,
+            verses=sanitized_verses,
+            book_id=book_id,
+            chapter_num=chapter_num,
+            relative_audio_path=rel_audio_path,
+        )
+        timestamps_data["raw_alignment"] = raw_alignment
+    else:
+        # Two-pass mode: standard TTS + standalone forced alignment API
+        tts.synthesize(text=full_text, output_path=full_audio_path)
+        timestamps_data = align_chapter(
+            audio_path=full_audio_path,
+            full_text=full_text,
+            verses=sanitized_verses,
+            book_id=book_id,
+            chapter_num=chapter_num,
+            rel_audio_path=rel_audio_path,
+        )
 
     # 4. Inline Validation
     val_report = validate_chapter_alignment(

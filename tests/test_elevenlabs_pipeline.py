@@ -295,3 +295,30 @@ def test_check_quota_preflight(monkeypatch):
         api_key="key", min_characters=50000)
     assert can_proceed is True
     assert "missing 'user_read' permission" in msg
+
+
+def test_character_alignment_to_words():
+    from unittest.mock import MagicMock
+    from src.tts.elevenlabs import ElevenLabsTTS
+
+    mock_alignment = MagicMock()
+    mock_alignment.characters = ["I", "n", " ",
+                                 "t", "h", "e", " ", "e", "n", "d", "."]
+    mock_alignment.character_start_times_seconds = [
+        0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    mock_alignment.character_end_times_seconds = [
+        0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1]
+
+    words = ElevenLabsTTS._character_alignment_to_words(mock_alignment)
+    assert len(words) == 3
+    assert words[0]["text"] == "In"
+    assert words[0]["start"] == 0.0
+    assert words[0]["end"] == 0.2
+
+    assert words[1]["text"] == "the"
+    assert words[1]["start"] == 0.3
+    assert words[1]["end"] == 0.6
+
+    assert words[2]["text"] == "end."
+    assert words[2]["start"] == 0.7
+    assert words[2]["end"] == 1.1

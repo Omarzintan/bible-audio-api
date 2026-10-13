@@ -35,6 +35,8 @@ class GenerationConfig(BaseModel):
     skip_existing: bool = True
     force: bool = False
     realign_only: bool = False
+    # "builtin" (free, via convert_with_timestamps) or "forced"
+    alignment_mode: str = "builtin"
     upload_to_r2: bool = False
     min_quota_characters: Optional[int] = None
 
