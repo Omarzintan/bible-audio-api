@@ -196,6 +196,21 @@ def sync_all_chapters_to_db(config_dict: Dict[str, Any]) -> int:
     return count
 
 
+@app.function(
+    secrets=[modal.Secret.from_name("elevenlabs")],
+    timeout=60,
+)
+def check_quota_preflight_task(min_characters: Optional[int] = None) -> Dict[str, Any]:
+    """Run quota pre-flight check using Modal's elevenlabs secret."""
+    import os
+    from src.elevenlabs_pipeline import check_quota_preflight
+
+    key = os.environ.get("ELEVENLABS_API_KEY")
+    can_proceed, remaining, message = check_quota_preflight(
+        api_key=key, min_characters=min_characters)
+    return {"can_proceed": can_proceed, "remaining": remaining, "message": message}
+
+
 # ---------------------------------------------------------------------------
 # Local Entrypoint
 # ---------------------------------------------------------------------------
@@ -212,6 +227,7 @@ def main(
     force: bool = False,
     realign_only: bool = False,
     upload_r2: bool = False,
+    min_quota_chars: Optional[int] = None,
     concurrency_limit: Optional[int] = None,
     dry_run: bool = False,
 ):
@@ -229,6 +245,8 @@ def main(
     }
     if upload_r2:
         overrides["upload_to_r2"] = True
+    if min_quota_chars is not None:
+        overrides["min_quota_characters"] = min_quota_chars
     if concurrency_limit:
         overrides["concurrency_limit"] = concurrency_limit
     if start_book:
@@ -291,6 +309,9 @@ def main(
     print(f"   Skip Existing     : {gen_config.skip_existing}")
     print(f"   Force Rerun       : {gen_config.force}")
     print(f"   Realign Only      : {gen_config.realign_only}")
+    if gen_config.min_quota_characters is not None:
+        print(
+            f"   Min Quota Barrier : {gen_config.min_quota_characters:,} characters")
     print(f"   Upload to R2      : {gen_config.upload_to_r2}")
     print(f"   Container Type    : CPU (Debian Slim)\n")
 
@@ -300,6 +321,17 @@ def main(
             print(f"   • {b} chapter {ch}")
         print(f"\nTotal tasks: {len(tasks)}")
         return
+
+    # Pre-flight quota safeguard (unless realign-only, which uses 0 TTS credits)
+    if not realign_only and gen_config.min_quota_characters:
+        print(
+            f"🔍 Running pre-flight ElevenLabs quota check (minimum threshold: {gen_config.min_quota_characters:,})...")
+        quota_res = check_quota_preflight_task.remote(
+            min_characters=gen_config.min_quota_characters)
+        print(f"  {quota_res['message']}")
+        if not quota_res["can_proceed"]:
+            print("❌ Aborting generation run due to insufficient ElevenLabs quota.")
+            sys.exit(1)
 
     # 4. Fan out tasks
     print(f"🚀 Fanning out {len(tasks)} chapters on Modal...")

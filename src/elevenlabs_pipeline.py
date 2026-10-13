@@ -26,6 +26,66 @@ from src.tts.elevenlabs import ElevenLabsTTS
 logger = logging.getLogger(__name__)
 
 
+def check_quota_preflight(
+    api_key: Optional[str] = None,
+    min_characters: Optional[int] = None,
+) -> Tuple[bool, Optional[int], str]:
+    """
+    Check if remaining character quota meets min_characters threshold.
+    Returns: (can_proceed: bool, remaining_chars: Optional[int], message: str)
+    """
+    if min_characters is None or min_characters <= 0:
+        return True, None, "Quota check skipped (no threshold set)"
+
+    key = api_key or os.environ.get("ELEVENLABS_API_KEY")
+    if not key:
+        return True, None, "Quota check skipped (no API key found)"
+
+    import requests
+
+    try:
+        res = requests.get(
+            "https://api.elevenlabs.io/v1/user/subscription",
+            headers={"xi-api-key": key},
+            timeout=15,
+        )
+        if res.status_code == 200:
+            data = res.json()
+            used = data.get("character_count", 0)
+            limit = data.get("character_limit", 0)
+            remaining = max(0, limit - used)
+            if remaining < min_characters:
+                return (
+                    False,
+                    remaining,
+                    f"Insufficient ElevenLabs quota: {remaining:,} characters remaining (minimum required: {min_characters:,})",
+                )
+            return (
+                True,
+                remaining,
+                f"ElevenLabs quota verified: {remaining:,} characters remaining (threshold: {min_characters:,})",
+            )
+        elif res.status_code == 401:
+            err_msg = res.json().get("detail", {}).get("message", res.text)
+            return (
+                True,
+                None,
+                f"API key missing 'user_read' permission ({err_msg}). Proceeding without pre-flight quota enforcement.",
+            )
+        else:
+            return (
+                True,
+                None,
+                f"Quota query returned HTTP {res.status_code}. Proceeding with generation.",
+            )
+    except Exception as e:
+        return (
+            True,
+            None,
+            f"Could not reach ElevenLabs subscription endpoint ({e}). Proceeding with generation.",
+        )
+
+
 def get_chapter_verses(config: GenerationConfig, book_id: str, chapter_num: int, base_data_path: str = None) -> List[str]:
     """Retrieve canonical verse texts from bible.db for a given chapter."""
     bible_db_path = config.get_bible_db_path(base_data_path)

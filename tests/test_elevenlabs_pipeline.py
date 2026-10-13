@@ -246,3 +246,52 @@ def test_r2_key_and_config():
     assert config.upload_to_r2 is True
     r2_key = config.get_r2_key("jas", 1)
     assert r2_key == "audio/web/marcus/jas/jas_1.m4a"
+
+
+def test_check_quota_preflight(monkeypatch):
+    from unittest.mock import MagicMock
+    import requests
+    from src.elevenlabs_pipeline import check_quota_preflight
+
+    # 1. No threshold set -> returns True immediately
+    can_proceed, rem, msg = check_quota_preflight(
+        api_key="key", min_characters=None)
+    assert can_proceed is True
+
+    # 2. Quota is sufficient (100,000 limit, 20,000 used -> 80,000 remaining >= 50,000)
+    mock_res_ok = MagicMock()
+    mock_res_ok.status_code = 200
+    mock_res_ok.json.return_value = {
+        "character_limit": 100000, "character_count": 20000}
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_res_ok)
+
+    can_proceed, rem, msg = check_quota_preflight(
+        api_key="key", min_characters=50000)
+    assert can_proceed is True
+    assert rem == 80000
+
+    # 3. Quota is insufficient (100,000 limit, 95,000 used -> 5,000 remaining < 50,000)
+    mock_res_low = MagicMock()
+    mock_res_low.status_code = 200
+    mock_res_low.json.return_value = {
+        "character_limit": 100000, "character_count": 95000}
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_res_low)
+
+    can_proceed, rem, msg = check_quota_preflight(
+        api_key="key", min_characters=50000)
+    assert can_proceed is False
+    assert rem == 5000
+    assert "Insufficient" in msg
+
+    # 4. Missing user_read permission -> warning, but does not block
+    mock_res_unauth = MagicMock()
+    mock_res_unauth.status_code = 401
+    mock_res_unauth.json.return_value = {
+        "detail": {"message": "missing permission user_read"}}
+    monkeypatch.setattr(requests, "get", lambda *args,
+                        **kwargs: mock_res_unauth)
+
+    can_proceed, rem, msg = check_quota_preflight(
+        api_key="key", min_characters=50000)
+    assert can_proceed is True
+    assert "missing 'user_read' permission" in msg

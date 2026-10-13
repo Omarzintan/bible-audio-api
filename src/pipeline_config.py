@@ -36,6 +36,7 @@ class GenerationConfig(BaseModel):
     force: bool = False
     realign_only: bool = False
     upload_to_r2: bool = False
+    min_quota_characters: Optional[int] = None
 
     # Validation Thresholds
     wer_threshold: float = 0.02
