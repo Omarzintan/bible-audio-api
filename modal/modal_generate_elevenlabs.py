@@ -41,6 +41,7 @@ image = (
         "pydub",
         "sqlalchemy",
         "pydantic",
+        "pydantic-settings",
         "requests",
         "tqdm",
         "boto3",
