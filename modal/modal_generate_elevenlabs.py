@@ -86,7 +86,6 @@ def generate_chapter_task(
         check_chapter_completed,
         get_chapter_verses,
         process_chapter,
-        save_chapter_timestamps,
     )
     from src.pipeline_config import GenerationConfig
 
@@ -163,9 +162,10 @@ def sync_all_chapters_to_db(config_dict: Dict[str, Any]) -> int:
     sys.path.insert(0, "/app")
 
     from src.pipeline_config import GenerationConfig
-    from src.elevenlabs_pipeline import save_chapter_timestamps_to_db
+    from src.database import save_chapter_timestamps
 
     config = GenerationConfig(**config_dict)
+    db_path = config.get_timestamps_db_path(base_data_path=VOLUME_DATA_PATH)
     chapters_dir = os.path.join(
         VOLUME_DATA_PATH,
         config.bible_version,
@@ -185,12 +185,7 @@ def sync_all_chapters_to_db(config_dict: Dict[str, Any]) -> int:
 
         qa_status = "passed" if data.get(
             "status") == "completed" else "flagged"
-        save_chapter_timestamps_to_db(
-            config=config,
-            timestamps_data=data,
-            qa_status=qa_status,
-            base_data_path=VOLUME_DATA_PATH,
-        )
+        save_chapter_timestamps(db_path, data, qa_status=qa_status)
         count += 1
 
     data_volume.commit()
