@@ -1,34 +1,22 @@
-# Core dependencies
-fastapi==0.115.5
-uvicorn[standard]==0.32.1
-sqlalchemy==2.0.36
-alembic==1.14.0
+# Core
 pydantic==2.10.4
 pydantic-settings==2.7.0
-PyJWT[crypto]==2.8.0
+sqlalchemy==2.0.36
+python-dotenv==1.0.1
 
-# Bible text processing
-bible-xml-parser==0.3.0
+# ElevenLabs TTS
+elevenlabs==2.37.0
 
 # Audio processing
-elevenlabs==2.37.0
 pydub==0.25.1
-ffmpeg-python==0.2.0
-kokoro-onnx
-soundfile
 
-# Background processing
-celery==5.4.0
-redis==5.2.1
+# Bible text ingestion
+bible-xml-parser==0.3.0
 
-# Dashboard
-streamlit==1.40.2
-
-# LLM judge
-google-genai>=1.0.0
-openai>=1.0.0
+# Cloud / storage
+requests==2.32.3
+boto3==1.35.76
 
 # Development
-python-dotenv==1.0.1
 pytest==8.3.3
 black==24.10.0

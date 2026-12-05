@@ -155,13 +155,37 @@ bible-audio-api/
 
 ## Setup
 
+Works on any machine (Mac, Linux, Raspberry Pi). The heavy lifting runs in Modal's cloud — the local machine is just an orchestration client.
+
+**1. Install system dependencies**
 ```bash
-cp .env.example .env
-# Add ELEVENLABS_API_KEY and R2/D1 credentials
+# macOS
+brew install ffmpeg
+
+# Linux / Raspberry Pi
+sudo apt install ffmpeg
+```
+
+**2. Install Python dependencies**
+```bash
 pip install -r requirements.txt
 ```
 
-Modal secrets required: `elevenlabs`, `r2-credentials`, `d1-credentials`
+**3. Configure environment**
+```bash
+cp .env.example .env
+# Set ELEVENLABS_API_KEY
+```
+
+**4. Authenticate with Modal**
+```bash
+modal token new
+```
+
+**5. Modal secrets** — set once in your Modal account; all authenticated machines inherit them automatically:
+- `elevenlabs` — ElevenLabs API key
+- `r2-credentials` — Cloudflare R2 access key + secret
+- `d1-credentials` — Cloudflare D1 API token + account ID
 
 ## Tests
 
