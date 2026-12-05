@@ -1,38 +1,235 @@
 # Bible Audio Generation Playbook
 
-A systematic guide to generating, validating, and remediating audio for the entire Bible using the Modal pipeline.
-
-For the full workflow commands see the [Modal Pipeline section in README](../README.md#audio-generation-modal-gpu).  
-For book IDs and groupings see [Bible Book Groups](./bible_book_groups.md).
+A step-by-step guide to generating a complete audio Bible using the ElevenLabs + Modal pipeline and publishing it to the API.
 
 ---
 
-## Ultra-Lean ElevenLabs Pipeline (Recommended)
+## Overview
 
-Production generation runs directly via ElevenLabs TTS and forced alignment on lightweight Modal CPU containers with config files.
+Each full Bible generation produces:
+- ~1,189 M4A audio files stored on a Modal volume and uploaded to Cloudflare R2
+- Verse- and word-level timestamps stored in a local SQLite DB (synced to Cloudflare D1)
+- A live REST API endpoint for audio streaming and timestamp queries
+
+**Approximate cost**: ~3.2M characters per Bible (~$0.165 per 1,000 chars on Scale tier)  
+**Approximate wall-clock time**: ~15–20 minutes at 25 concurrent containers (ElevenLabs Business/Scale)
+
+---
+
+## Prerequisites
+
+- ElevenLabs account on **Scale** (15 concurrent) or **Business** (25 concurrent) tier
+- Modal account with two volumes: `bible-data` and `bible-audio`
+- Cloudflare R2 bucket (`bible-audio`) and Worker deployed (`bible-audio-worker`)
+- `bible-audio-api` conda environment
+- Modal secrets: `elevenlabs` (API key), `r2-credentials`, `d1-credentials`
+- A config file for the translation/voice (e.g. `configs/kjv_marcus.json`)
+
+---
+
+## Step 0 — Check Quota
+
+Before starting, confirm you have enough ElevenLabs credits:
 
 ```bash
-# 1. Preview chapters to generate (dry run)
-modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end} --dry-run
+bash scripts/check_quota.sh
+```
 
-# 2. Run generation (saves to Modal volume)
-modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end}
+A full Bible requires ~3.2M characters. Two Bibles require ~6.4M.
 
-# 2b. Run generation AND upload directly to Cloudflare R2
-modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --start-book {start} --end-book {end} --upload-r2
+---
 
-# 3. Targeted chapter regeneration (if needed)
-modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --book {book} --chapter {chapter} --force
+## Step 1 — (Optional) Run a Pilot
 
-# 4. Re-align only (reuse audio, free of TTS cost)
-modal run modal/modal_generate_elevenlabs.py --config configs/web_marcus.json --book {book} --chapter {chapter} --realign-only
+Before a full run, verify audio quality and pipeline correctness on 5 representative chapters:
+
+```bash
+# Genesis 1 — narrative
+conda run -n bible-audio-api modal run modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --book gen --chapter 1
+
+# Psalm 23 — poetry
+conda run -n bible-audio-api modal run modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --book psa --chapter 23
+
+# Proverbs 3 — wisdom
+conda run -n bible-audio-api modal run modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --book pro --chapter 3
+
+# Romans 8 — dense epistolary prose
+conda run -n bible-audio-api modal run modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --book rom --chapter 8
+
+# 1 Peter 1 — numbered book announcement test
+conda run -n bible-audio-api modal run modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --book 1pe --chapter 1
+```
+
+Download and listen locally:
+
+```bash
+mkdir -p pilot_audio
+conda run -n bible-audio-api modal volume get bible-audio m4a/kjv/marcus/gen/gen_1.m4a pilot_audio/gen_1.m4a
+conda run -n bible-audio-api modal volume get bible-audio m4a/kjv/marcus/psa/psa_23.m4a pilot_audio/psa_23.m4a
+conda run -n bible-audio-api modal volume get bible-audio m4a/kjv/marcus/pro/pro_3.m4a pilot_audio/pro_3.m4a
+conda run -n bible-audio-api modal volume get bible-audio m4a/kjv/marcus/rom/rom_8.m4a pilot_audio/rom_8.m4a
+conda run -n bible-audio-api modal volume get bible-audio m4a/kjv/marcus/1pe/1pe_1.m4a pilot_audio/1pe_1.m4a
+```
+
+Adjust `voice_settings` in the config if needed (e.g. `similarity_boost`) and re-run any chapter with `--force` to compare.
+
+---
+
+## Step 2 — Full Generation Run
+
+Run the full Bible in detach mode so your terminal can close safely:
+
+```bash
+conda run -n bible-audio-api modal run --detach modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --concurrency-limit 25
+```
+
+Monitor progress from another terminal:
+
+```bash
+conda run -n bible-audio-api modal app logs <app-id>
+```
+
+Or watch the Modal dashboard at `https://modal.com/apps/support-6482/main`.
+
+**What happens during the run:**
+- Each chapter is synthesized via `convert_with_timestamps` (audio + word timestamps in one call)
+- Audio is saved to the Modal `bible-audio` volume
+- A per-chapter JSON backup is saved to the `bible-data` volume (`{version}/{voice}/chapters/{book}_{chapter}.json`)
+- The chapter is uploaded to Cloudflare R2 (`audio/{version}/{voice}/{book}/{book}_{chapter}.m4a`)
+- `skip_existing` skips chapters that already have audio + a JSON backup, so the run is fully restartable
+
+> **Note**: Modal containers do NOT write to the shared SQLite DB during the run (see known issue below). The DB sync happens locally in Step 3.
+
+---
+
+## Step 3 — Post-Run: Local DB Sync
+
+After the run completes, build the timestamps SQLite DB from the JSON backups locally.
+
+**3a. Download JSON backups:**
+
+```bash
+mkdir -p /tmp/kjv_chapters
+conda run -n bible-audio-api modal volume get bible-data kjv/marcus/chapters /tmp/kjv_chapters
+```
+
+**3b. Run the sync script:**
+
+```bash
+conda run -n bible-audio-api python scripts/sync_timestamps.py \
+  --chapters-dir /tmp/kjv_chapters/chapters \
+  --db-path /tmp/kjv_timestamps.db
+```
+
+> For WEB, substitute `web_chapters` and `web_timestamps.db` accordingly.
+
+**3c. Push the DB to Modal:**
+
+```bash
+# Delete any existing (possibly corrupted) DB first
+conda run -n bible-audio-api modal volume rm bible-data /kjv/marcus/audio_timestamps.db
+
+# Upload the freshly synced DB
+conda run -n bible-audio-api modal volume put bible-data /tmp/kjv_timestamps.db kjv/marcus/audio_timestamps.db
 ```
 
 ---
 
-## Legacy Chatterbox (GPU) Pipeline (Archived)
+## Step 4 — Import Timestamps to Cloudflare D1
 
-Replace `{start}` and `{end}` with the book IDs for the group you are working on.
+Push verse and word timestamps from the Modal SQLite DB into D1 so the Worker API can serve them:
+
+```bash
+conda run -n bible-audio-api modal run modal/modal_import_d1.py \
+  --version kjv --voice-alias marcus
+```
+
+This uses `INSERT OR REPLACE` so it is safe to re-run. Rows from other versions/voices are untouched.
+
+---
+
+## Step 5 — Verify the API
+
+```bash
+# Chapter metadata + timestamps
+curl -s "https://bible-audio-worker.bible-audio-api.workers.dev/api/chapters/kjv/gen/1/audio?voice=marcus" | python3 -m json.tool | head -20
+
+# Audio stream
+curl -s -o /dev/null -w "HTTP %{http_code} | %{content_type} | %{size_download} bytes" \
+  "https://bible-audio-worker.bible-audio-api.workers.dev/audio/kjv/marcus/gen/1"
+```
+
+Both should return HTTP 200 with valid data.
+
+---
+
+## Config Reference
+
+| Field | Description |
+|---|---|
+| `bible_version` | `"kjv"` or `"web"` — determines which bible.db to read and where audio is stored |
+| `voice_alias` | Output namespace and storage path (e.g. `"marcus"`) |
+| `voice_id` | ElevenLabs voice ID |
+| `model_id` | ElevenLabs model (use `"eleven_multilingual_v2"`) |
+| `voice_settings.stability` | `0.5` recommended — balances expressiveness and consistency |
+| `voice_settings.similarity_boost` | `0.60` preferred — sounds natural without over-processing |
+| `concurrency_limit` | Match to your ElevenLabs tier: Scale=15, Business=25 |
+| `skip_existing` | `true` — makes runs restartable without re-spending credits |
+| `upload_to_r2` | `true` — uploads each chapter to R2 as it completes |
+| `alignment_mode` | `"builtin"` (default) — timestamps included in synthesis at no extra cost |
+| `start_book` / `end_book` | Generation scope (e.g. `"gen"` → `"rev"` for a full Bible) |
+
+---
+
+## Known Issues and Fixes
+
+**SQLite corruption under high concurrency**  
+Modal containers do not write to the shared SQLite DB during generation. This is intentional — SQLite's file locking doesn't work correctly on Modal's distributed network volume at 25 concurrent writers. The JSON backup + post-run local sync is the workaround. See TODO in `src/elevenlabs_pipeline.py` for the long-term fix.
+
+**KJV paragraph marks (`¶`)**  
+The KJV database includes `¶` characters as paragraph separators. These are stripped in `sanitize_verse_text` before synthesis.
+
+**KJV colon and em-dash as sentence boundaries**  
+KJV uses `:` as a full sentence boundary (e.g. `"In the beginning God created the heaven and the earth:"`) and WEB uses `—` for parenthetical breaks. Both are included in `BOUNDARY_END` so the gap validator doesn't flag natural pauses after them.
+
+**KJV book IDs**  
+The KJV `bible.db` uses WEB-style short book IDs (`psa`, `exo`, `1pe`, etc.), not traditional long-form aliases. `src/books.py` maps these correctly.
+
+---
+
+## Resuming an Interrupted Run
+
+If a run crashes or times out midway, simply re-run the same command. Completed chapters (audio file + JSON backup both present) are automatically skipped:
+
+```bash
+conda run -n bible-audio-api modal run --detach modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --concurrency-limit 25
+```
+
+---
+
+## Regenerating a Single Chapter
+
+```bash
+conda run -n bible-audio-api modal run modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --book psa --chapter 23 --force
+```
+
+After regenerating, re-run Steps 3–5 to sync the new timestamps to D1.
+
+---
+
+---
+
+## Appendix: Legacy Chatterbox (GPU) Pipeline
+
+> This pipeline is no longer the recommended approach. It is preserved here for reference only.
 
 ```bash
 # 1. Generate
@@ -46,55 +243,20 @@ modal run modal/modal_generate_chatterbox.py \
 # 2. Validate
 modal run modal/modal_validate_tts.py::main --mode stt --stt-backend elevenlabs --llm-judge gpt4o --start-book {start} --end-book {end}
 
-# ── repeat steps 3–6 until no verified faults remain ────────
-
 # 3. Handle skips
 python scripts/faults_db.py rerun-skips
 
-# 4. Auto-review (dry-run first to audit decisions, then commit)
+# 4. Auto-review
 python scripts/faults_db.py auto-review --dry-run
 python scripts/faults_db.py auto-review
-# If any faults were skipped or stuck, handle them manually:
-python scripts/faults_db.py review --min-severity minor
 
 # 5. Remediate
 modal run modal/modal_remediate.py::main --dry-run
 modal run modal/modal_remediate.py::main
 
-# 5b. [If Chatterbox keeps failing after multiple remediations] fallback to ElevenLabs
-#     Run per-chapter (one-off):
+# 5b. ElevenLabs fallback for stubborn chapters
 modal run modal/modal_remediate.py::main --tts-backend elevenlabs --book {book} --chapter {chapter}
-#     Or batch (all verified faults):
-modal run modal/modal_remediate.py::main --tts-backend elevenlabs
 
 # 6. Confirm fixes
 modal run modal/modal_validate_tts.py::rerun_remediated
-
-# ─────────────────────────────────────────────────────────────
 ```
-
-> Steps 3–6 operate on all pending/verified faults in `faults.db`. Working one group at a time means they will naturally only affect the current group.
-
----
-
-## Progress
-
-### Old Testament
-
-| Group | Books | Generated | Validated | Faults resolved |
-|-------|-------|:---------:|:---------:|:---------------:|
-| [Pentateuch](./bible_book_groups.md#pentateuch-5-books) | `gen` → `deu` | - [x] | - [x] | - [x] |
-| [Historical Books](./bible_book_groups.md#historical-books-12-books) | `jos` → `est` | - [x] | - [x] | - [x] |
-| [Wisdom & Poetry](./bible_book_groups.md#wisdom--poetry-5-books) | `job` → `sng` | - [x] | - [x] | - [x] |
-| [Major Prophets](./bible_book_groups.md#major-prophets-5-books) | `isa` → `dan` | - [x] | - [x] | - [x] |
-| [Minor Prophets](./bible_book_groups.md#minor-prophets-12-books) | `hos` → `mal` | - [x] | - [x] | - [x] |
-
-### New Testament
-
-| Group | Books | Generated | Validated | Faults resolved |
-|-------|-------|:---------:|:---------:|:---------------:|
-| [Gospels](./bible_book_groups.md#gospels-4-books) | `mat` → `jhn` | - [x] | - [x] | - [x] |
-| [Historical Narrative](./bible_book_groups.md#historical-narrative-1-book) | `act` | - [x] | - [x] | - [x] |
-| [Pauline Epistles](./bible_book_groups.md#pauline-epistles-13-books) | `rom` → `phm` | - [x] | - [x] | - [x] |
-| [General Epistles](./bible_book_groups.md#general-epistles-8-books) | `heb` → `jud` | - [x] | - [x] | - [x] |
-| [Revelation](./bible_book_groups.md#revelation-1-book) | `rev` | - [x] | - [x] | - [x] |
