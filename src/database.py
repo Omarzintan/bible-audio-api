@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, String, Integer, Float, Enum, ForeignKey, UniqueConstraint, Index
+from sqlalchemy import create_engine, Column, String, Integer, Float, Enum, ForeignKey, UniqueConstraint, Index, event, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from src.config import settings
@@ -131,7 +131,7 @@ def get_chapter_verses_from_db(bible_db_path: str, book_id: str, chapter_num: in
     if not os.path.exists(bible_db_path):
         raise FileNotFoundError(f"Bible database not found at {bible_db_path}")
 
-    conn = sqlite3.connect(bible_db_path)
+    conn = sqlite3.connect(bible_db_path, timeout=30)
     try:
         cursor = conn.cursor()
         cursor.execute(
@@ -153,7 +153,15 @@ def save_chapter_timestamps(
     if isinstance(engine_or_db_path, str):
         db_path = engine_or_db_path.replace("sqlite:///", "")
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
-        engine = create_engine(f"sqlite:///{db_path}")
+        # busy_timeout=30s lets concurrent writers queue instead of immediately failing
+        engine = create_engine(
+            f"sqlite:///{db_path}", connect_args={"timeout": 30})
+
+        @event.listens_for(engine, "connect")
+        def set_wal_mode(dbapi_conn, _):
+            dbapi_conn.execute("PRAGMA journal_mode=WAL")
+            dbapi_conn.execute("PRAGMA synchronous=NORMAL")
+
         Base.metadata.create_all(engine)
     else:
         engine = engine_or_db_path

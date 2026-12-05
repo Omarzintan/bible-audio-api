@@ -111,7 +111,7 @@ def check_chapter_completed(
         return False
 
     try:
-        conn = sqlite3.connect(db_path)
+        conn = sqlite3.connect(db_path, timeout=30)
         cursor = conn.cursor()
         cursor.execute(
             "SELECT COUNT(*) FROM verse_timestamps WHERE verse_ref LIKE ?",
