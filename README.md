@@ -91,6 +91,30 @@ Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 
 ---
 
+## Adding a Bible Translation
+
+1. **Generate a `bible.db`** — the database needs a `verses` table with `book_id`, `chapter_num`, `verse_num`, and `text` columns. The [bible_parser_flutter](https://github.com/Omarzintan/bible_parser_flutter) desktop app is one way to generate this from a Bible XML file.
+
+2. **Upload to Modal**
+   ```bash
+   conda run -n bible-audio-api modal run modal/modal_upload_data.py \
+     --local-path data/asv/bible.db --remote-path asv/bible.db
+   ```
+
+3. **Create a config file**
+   ```bash
+   cp configs/web_marcus.json configs/asv_marcus.json
+   # Set "bible_version": "asv" in the new file
+   ```
+
+4. **Run a pilot** (5 representative chapters) before the full run. The pilot will surface two translation-specific issues if they exist:
+   - **Book ID mismatch** — a "no verses found" error means the new `bible.db` uses different book IDs than expected. Fix by adding the translation's ID map to `BOOK_IDS` in `src/books.py`.
+   - **Text quirks** — flagged chapters with suspicious gaps usually indicate unusual punctuation (e.g. KJV uses `¶` and `:` as paragraph/sentence separators). Fix by updating `sanitize_verse_text` or `BOUNDARY_END` in `src/text_utils.py`.
+
+   Once all pilot chapters pass with WER `0.000`, follow the full [generation playbook](./docs/generation_playbook.md).
+
+---
+
 ## Modal Scripts
 
 | Script | Purpose |

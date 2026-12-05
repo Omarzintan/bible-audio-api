@@ -24,6 +24,7 @@ Each full Bible generation produces:
 - `bible-audio-api` conda environment
 - Modal secrets: `elevenlabs` (API key), `r2-credentials`, `d1-credentials`
 - A config file for the translation/voice (e.g. `configs/kjv_marcus.json`)
+- A `bible.db` for the translation uploaded to Modal
 
 ---
 
