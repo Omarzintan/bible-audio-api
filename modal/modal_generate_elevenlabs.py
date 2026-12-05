@@ -62,7 +62,7 @@ app = modal.App("bible-audio-elevenlabs", image=image)
 
 
 @app.function(
-    max_containers=10,  # Caps max concurrent containers across calls
+    max_containers=25,  # Caps max concurrent containers across calls
     volumes={
         VOLUME_DATA_PATH: data_volume,
         VOLUME_AUDIO_PATH: audio_volume,
