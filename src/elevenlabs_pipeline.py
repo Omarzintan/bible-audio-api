@@ -9,15 +9,11 @@ import io
 import logging
 import os
 import re
-import sqlite3
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from elevenlabs import VoiceSettings
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
-from src.database import get_chapter_verses_from_db, save_chapter_timestamps
+from src.database import get_chapter_verses_from_db
 from src.forced_alignment import _blocking_get_forced_alignment, create_verse_timestamps
 from src.pipeline_config import GenerationConfig
 from src.text_utils import BOUNDARY_END, QUOTE_START, compute_wer, normalize_text, prepare_chapter_text
@@ -100,30 +96,19 @@ def check_chapter_completed(
     base_data_path: str = None,
     base_audio_path: str = None,
 ) -> bool:
-    """Check if chapter audio file exists and all verses have timestamps in DB."""
+    """Check if chapter audio file and JSON backup both exist."""
     audio_full_path = config.get_audio_full_path(
         book_id, chapter_num, base_audio_path=base_audio_path)
     if not os.path.exists(audio_full_path) or os.path.getsize(audio_full_path) == 0:
         return False
 
-    db_path = config.get_timestamps_db_path(base_data_path)
-    if not os.path.exists(db_path):
-        return False
-
-    try:
-        conn = sqlite3.connect(db_path, timeout=30)
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT COUNT(*) FROM verse_timestamps WHERE verse_ref LIKE ?",
-            (f"{book_id}.{chapter_num}.%",),
-        )
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count >= expected_verse_count
-    except Exception as e:
-        logger.warning(
-            f"Could not verify timestamps DB for {book_id}.{chapter_num}: {e}")
-        return False
+    # JSON backup is the source of truth — no SQLite needed in Modal containers
+    base_dir = base_data_path or os.environ.get("BASE_DATA_PATH", "./data")
+    chapter_json = os.path.join(
+        base_dir, config.bible_version, config.voice_alias, "chapters",
+        f"{book_id}_{chapter_num}.json",
+    )
+    return os.path.exists(chapter_json)
 
 
 def build_elevenlabs_tts(config: GenerationConfig, api_key: Optional[str] = None) -> ElevenLabsTTS:
@@ -368,15 +353,12 @@ def process_chapter(
         sanitized_verses, timestamps_data, config)
     qa_status = "passed" if val_report["passed"] else "flagged"
 
-    # 5. Persist timestamps to SQLite
-    save_chapter_timestamps_to_db(
-        config=config,
-        timestamps_data=timestamps_data,
-        qa_status=qa_status,
-        base_data_path=base_data_path,
-    )
-
-    # 5b. Save standalone chapter JSON backup (isolated per chapter)
+    # 5. Save standalone chapter JSON backup (isolated per chapter, no shared SQLite)
+    # TODO: Long-term, replace the local SQLite sync step with a proper concurrent-safe
+    #       store — options include writing directly to Cloudflare D1 via REST API from
+    #       each container, or using a Modal-hosted Postgres/Redis instance. The current
+    #       approach (JSON backup → local sync → push DB) works but requires a manual
+    #       post-run step after each full generation.
     try:
         base_dir = base_data_path or os.environ.get("BASE_DATA_PATH", "./data")
         chapters_dir = os.path.join(
