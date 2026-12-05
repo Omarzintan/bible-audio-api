@@ -9,6 +9,7 @@
   },
   "concurrency_limit": 5,
   "skip_existing": true,
+  "upload_to_r2": true,
   "start_book": "gen",
   "end_book": "rev"
 }
