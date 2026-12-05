@@ -131,7 +131,6 @@ Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 
 ```
 bible-audio-api/
-├── archive/          # Legacy Chatterbox/GPU pipeline (preserved for reference)
 ├── configs/          # Generation configs per translation/voice
 ├── docs/             # Generation playbook and supporting docs
 ├── modal/            # Modal cloud scripts
