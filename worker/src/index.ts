@@ -1,6 +1,11 @@
 export interface Env {
   DB: D1Database;
   AUDIO_BUCKET: R2Bucket;
+  RATE_LIMITER: RateLimit;
+}
+
+interface RateLimit {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
 const DEFAULT_VOICE = "marcus";
@@ -343,6 +348,16 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS });
+    }
+
+    // Rate limit: 100 requests per minute per IP
+    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    const { success } = await env.RATE_LIMITER.limit({ key: ip });
+    if (!success) {
+      return new Response(JSON.stringify({ error: "Too many requests. Please slow down." }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "60", ...CORS },
+      });
     }
 
     const url = new URL(request.url);
