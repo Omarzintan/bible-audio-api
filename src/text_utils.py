@@ -5,7 +5,7 @@ Text processing and speech-to-text evaluation utilities.
 import re
 from typing import List, Optional, Tuple
 
-BOUNDARY_END = re.compile(r'[.!?;:]\s*[\'"\u2019\u201d]?\s*$')
+BOUNDARY_END = re.compile(r'[.!?;:\u2014\u2013]\s*[\'"\u2019\u201d]?\s*$')
 QUOTE_START = re.compile(r'^["\'\u2018\u201c]')
 
 
