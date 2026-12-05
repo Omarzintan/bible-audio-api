@@ -1,136 +1,146 @@
 # Bible Audio API
 
-Professionally narrated Bible audio with word-level timestamp precision. Serves verse audio and timing data via a REST API.
-
-See [`VISION.md`](./VISION.md) for the broader goals of this project.
+A pipeline for generating complete Bible narrations with millisecond-precise verse and word timestamps, served through a REST API. Audio is synthesized via ElevenLabs TTS on Modal CPU containers, stored in Cloudflare R2, and delivered through a Cloudflare Worker — enabling karaoke-style synchronized audio for any downstream app.
 
 ---
 
-## Audio Generation: Local
+## Architecture
 
-Local generation runs the pipeline directly on your machine. Useful for development, small-scale testing, or running without Modal.
-
-### Setup
-
-```bash
-cp .env.example .env
-pip install -r requirements.txt
 ```
-
-### Scripts (`apps/pipeline/`)
-
-**`tricycle_alignment.py`** — single chapter
-```bash
-python apps/pipeline/tricycle_alignment.py
+ElevenLabs TTS (convert_with_timestamps)
+        ↓
+Modal CPU Containers (25 concurrent)
+        ↓
+Cloudflare R2 (audio/m4a files)
+        ↓
+Cloudflare D1 (verse + word timestamps)
+        ↓
+Cloudflare Worker (REST API)
 ```
-
-**`batch_processor.py`** — single book with retry logic
-```bash
-python apps/pipeline/batch_processor.py --book john --chapters 1-10 --parallel --max-concurrent 4
-python apps/pipeline/batch_processor.py --book john --chapters 1-21 --skip-existing
-```
-
-**`generate_bible.py`** — full Bible or book range
-```bash
-python apps/pipeline/generate_bible.py --version web --full-bible --skip-existing
-python apps/pipeline/generate_bible.py --version web --start-book mat --end-book rev
-```
-
-> For the full validated generation workflow, use the Modal pipeline below.
-
----
-
-## Audio Generation: Modal (GPU)
-
-Production generation, validation, and remediation run on [Modal](https://modal.com) GPU containers.
-
-The pipeline is:
-```
-generate → validate → rerun-skips → auto-review → [remediate → re-validate] × N
-```
-
-**See [`docs/generation_playbook.md`](./docs/generation_playbook.md) for the full step-by-step workflow and commands.**
-
-### Modal scripts
-
-| Script | Purpose |
-|--------|---------|
-| `modal/modal_generate_elevenlabs.py` | Ultra-lean CPU generation with ElevenLabs TTS + forced alignment |
-| `modal/modal_generate_chatterbox.py` | Generate chapter audio with Chatterbox TTS on GPU (legacy) |
-| `modal/modal_validate_tts.py` | STT transcription + LLM judge; writes results to `faults.db` |
-| `modal/modal_remediate.py` | Re-generate faulted chapters and update timestamps DB |
-| `modal/modal_verify_audio.py` | Verify all expected M4A files exist in the Modal volume |
-| `modal/modal_clear_audio.py` | Delete audio files from the Modal volume |
-| `modal/modal_upload_data.py` | Upload local data files to the Modal volume |
-
-### Fault management (local)
-
-| Command | Purpose |
-|---------|---------|
-| `python scripts/faults_db.py rerun-skips` | Re-run LLM judge for previously skipped chapters |
-| `python scripts/faults_db.py auto-review --dry-run` | Preview GPT-4o review decisions |
-| `python scripts/faults_db.py auto-review` | Commit GPT-4o review decisions |
-| `python scripts/faults_db.py review` | Manual interactive review |
-| `python scripts/faults_db.py summary` | Fault counts by status/severity |
-| `python scripts/faults_db.py report` | Full fault table as Markdown |
 
 ---
 
 ## API
 
-### Running Locally
+**Base URL**: `https://bible-audio-worker.bible-audio-api.workers.dev`
 
-```bash
-python src/api.py
-```
-
-### Endpoints
-
-```
-GET /api/verses/{version}/{book}/{chapter}/{verse_range}/info
-GET /api/verses/{version}/{book}/{chapter}/{verse_range}/info?include_words=true
-GET /api/verses/{version}/{book}/{chapter}/{verse_range}/audio
-```
+| Endpoint | Description |
+|---|---|
+| `GET /api/chapters/{version}/{book}/{chapter}/audio[?voice=]` | Chapter audio URL + all verse and word timestamps |
+| `GET /api/verses/{version}/{book}/{chapter}/{verse_range}/audio[?voice=]` | Single verse or range with timestamps |
+| `GET /audio/{version}/{voice}/{book}/{chapter}` | Stream raw M4A audio |
+| `GET /api/chapters?version=&voice=` | All chapter durations |
+| `GET /api/journeys` | Available reading journeys |
+| `GET /api/health` | Health check |
 
 ### Examples
 
 ```bash
-curl "http://localhost:8000/api/verses/web/jas/1/1-3/info" \
-  -H "X-API-KEY: $API_SECRET_KEY"
+# Chapter metadata + timestamps
+curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/chapters/kjv/gen/1/audio?voice=marcus"
 
-curl "http://localhost:8000/api/verses/web/jas/1/1-3/audio" \
-  -H "X-API-KEY: $API_SECRET_KEY" -o jas_1_1-3.m4a
+# Specific verse range
+curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/verses/web/psa/23/1-6/audio?voice=marcus"
+
+# Stream audio directly
+curl -o gen_1.m4a "https://bible-audio-worker.bible-audio-api.workers.dev/audio/kjv/marcus/gen/1"
 ```
 
 ---
 
-## Configuration
+## Generating a Bible
+
+See **[`docs/generation_playbook.md`](./docs/generation_playbook.md)** for the full step-by-step workflow.
+
+**Quick start:**
 
 ```bash
-# .env
-ELEVENLABS_API_KEY=your_key
-ELEVENLABS_VOICE_ID=your_voice_id
-OPENAI_API_KEY=your_key
-GEMINI_API_KEY=your_key
-API_SECRET_KEY=your_local_api_key
+# 1. Check ElevenLabs quota
+bash scripts/check_quota.sh
+
+# 2. Run full Bible (detach mode — safe to close terminal)
+conda run -n bible-audio-api modal run --detach modal/modal_generate_elevenlabs.py \
+  --config configs/kjv_marcus.json --concurrency-limit 25
+
+# 3. After run completes — sync timestamps locally
+mkdir -p /tmp/kjv_chapters
+conda run -n bible-audio-api modal volume get bible-data kjv/marcus/chapters /tmp/kjv_chapters
+conda run -n bible-audio-api python scripts/sync_timestamps.py \
+  --chapters-dir /tmp/kjv_chapters/chapters \
+  --db-path /tmp/kjv_timestamps.db
+
+# 4. Push DB to Modal
+conda run -n bible-audio-api modal volume rm bible-data /kjv/marcus/audio_timestamps.db
+conda run -n bible-audio-api modal volume put bible-data /tmp/kjv_timestamps.db kjv/marcus/audio_timestamps.db
+
+# 5. Import timestamps to Cloudflare D1
+conda run -n bible-audio-api modal run modal/modal_import_d1.py \
+  --version kjv --voice-alias marcus
 ```
 
-See `.env.example` for all variables.
+---
 
-## Data Layout
+## Available Configurations
+
+| Config | Translation | Voice | Status |
+|---|---|---|---|
+| `configs/kjv_marcus.json` | KJV | Marcus | ✅ Live |
+| `configs/web_marcus.json` | WEB | Marcus | ✅ Live |
+
+Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
+
+---
+
+## Modal Scripts
+
+| Script | Purpose |
+|---|---|
+| `modal/modal_generate_elevenlabs.py` | Main generation — synthesis + alignment + R2 upload |
+| `modal/modal_import_d1.py` | Import timestamps from Modal SQLite into Cloudflare D1 |
+| `modal/modal_import_journeys.py` | Import reading journey data into D1 |
+| `modal/modal_upload_data.py` | Upload local Bible DB files to Modal volume |
+| `modal/modal_clear_audio.py` | Delete audio files from Modal volume |
+
+---
+
+## Repository Layout
 
 ```
-data/{version}/
-├── bible.db                     # Bible text
-└── {voice_alias}/
-    └── audio_timestamps.db      # Verse + word timestamps
-
-audio/m4a/{version}/{voice_alias}/{book}/{book}_{chapter}.m4a
+bible-audio-api/
+├── archive/          # Legacy Chatterbox/GPU pipeline (preserved for reference)
+├── configs/          # Generation configs per translation/voice
+├── docs/             # Generation playbook and supporting docs
+├── modal/            # Modal cloud scripts
+├── scripts/          # check_quota.sh, sync_timestamps.py
+├── src/              # Core pipeline logic
+│   ├── elevenlabs_pipeline.py
+│   ├── pipeline_config.py
+│   ├── database.py
+│   ├── text_utils.py
+│   ├── books.py
+│   ├── r2_utils.py
+│   ├── forced_alignment.py
+│   ├── bible_ingestion.py
+│   └── tts/elevenlabs.py
+├── tests/            # test_elevenlabs_pipeline.py, test_generate_journeys.py
+└── worker/           # Cloudflare Worker (TypeScript)
+    └── src/index.ts
 ```
+
+---
+
+## Setup
+
+```bash
+cp .env.example .env
+# Add ELEVENLABS_API_KEY and R2/D1 credentials
+pip install -r requirements.txt
+```
+
+Modal secrets required: `elevenlabs`, `r2-credentials`, `d1-credentials`
 
 ## Tests
 
 ```bash
 python -m pytest tests/ -v
-python -m pytest tests/ --cov=src --cov-report=html
 ```
