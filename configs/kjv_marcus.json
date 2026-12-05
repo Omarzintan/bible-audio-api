@@ -1,0 +1,14 @@
+{
+  "bible_version": "kjv",
+  "voice_alias": "marcus",
+  "voice_id": "C9fbwSpEaejywLWx722Z",
+  "model_id": "eleven_multilingual_v2",
+  "voice_settings": {
+    "stability": 0.5,
+    "similarity_boost": 0.75
+  },
+  "concurrency_limit": 5,
+  "skip_existing": true,
+  "start_book": "gen",
+  "end_book": "rev"
+}

@@ -86,19 +86,20 @@ VERSE_COUNTS = {
 
 BOOK_IDS = {
     "kjv": {
-        "genesis": "gen", "exodus": "exod", "leviticus": "lev", "numbers": "num", "deuteronomy": "deut",
-        "joshua": "josh", "judges": "judg", "ruth": "ruth", "1samuel": "1sam", "2samuel": "2sam",
-        "1kings": "1kgs", "2kings": "2kgs", "1chronicles": "1chr", "2chronicles": "2chr", "ezra": "ezra",
-        "nehemiah": "neh", "esther": "esth", "job": "job", "psalms": "ps", "proverbs": "prov",
-        "ecclesiastes": "eccl", "songofsolomon": "song", "isaiah": "isa", "jeremiah": "jer", "lamentations": "lam",
-        "ezekiel": "ezek", "daniel": "dan", "hosea": "hos", "joel": "joel", "amos": "amos",
-        "obadiah": "obad", "jonah": "jonah", "micah": "mic", "nahum": "nah", "habakkuk": "hab",
-        "zephaniah": "zeph", "haggai": "hag", "zechariah": "zech", "malachi": "mal", "matthew": "matt",
-        "mark": "mark", "luke": "luke", "john": "john", "acts": "acts", "romans": "rom",
-        "1corinthians": "1cor", "2corinthians": "2cor", "galatians": "gal", "ephesians": "eph", "philippians": "phil",
-        "colossians": "col", "1thessalonians": "1thess", "2thessalonians": "2thess", "1timothy": "1tim", "2timothy": "2tim",
-        "titus": "titus", "philemon": "phlm", "hebrews": "heb", "james": "jas", "1peter": "1pet",
-        "2peter": "2pet", "1john": "1john", "2john": "2john", "3john": "3john", "jude": "jude",
+        # KJV bible.db was ingested using WEB-style book IDs
+        "genesis": "gen", "exodus": "exo", "leviticus": "lev", "numbers": "num", "deuteronomy": "deu",
+        "joshua": "jos", "judges": "jdg", "ruth": "rut", "1samuel": "1sa", "2samuel": "2sa",
+        "1kings": "1ki", "2kings": "2ki", "1chronicles": "1ch", "2chronicles": "2ch", "ezra": "ezr",
+        "nehemiah": "neh", "esther": "est", "job": "job", "psalms": "psa", "proverbs": "pro",
+        "ecclesiastes": "ecc", "songofsolomon": "sng", "isaiah": "isa", "jeremiah": "jer", "lamentations": "lam",
+        "ezekiel": "ezk", "daniel": "dan", "hosea": "hos", "joel": "jol", "amos": "amo",
+        "obadiah": "oba", "jonah": "jon", "micah": "mic", "nahum": "nam", "habakkuk": "hab",
+        "zephaniah": "zep", "haggai": "hag", "zechariah": "zec", "malachi": "mal", "matthew": "mat",
+        "mark": "mrk", "luke": "luk", "john": "jhn", "acts": "act", "romans": "rom",
+        "1corinthians": "1co", "2corinthians": "2co", "galatians": "gal", "ephesians": "eph", "philippians": "php",
+        "colossians": "col", "1thessalonians": "1th", "2thessalonians": "2th", "1timothy": "1ti", "2timothy": "2ti",
+        "titus": "tit", "philemon": "phm", "hebrews": "heb", "james": "jas", "1peter": "1pe",
+        "2peter": "2pe", "1john": "1jn", "2john": "2jn", "3john": "3jn", "jude": "jud",
         "revelation": "rev",
     },
     "web": {

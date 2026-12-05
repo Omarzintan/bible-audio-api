@@ -5,7 +5,7 @@ Text processing and speech-to-text evaluation utilities.
 import re
 from typing import List, Optional, Tuple
 
-BOUNDARY_END = re.compile(r'[.!?;]\s*[\'"\u2019\u201d]?\s*$')
+BOUNDARY_END = re.compile(r'[.!?;:]\s*[\'"\u2019\u201d]?\s*$')
 QUOTE_START = re.compile(r'^["\'\u2018\u201c]')
 
 
@@ -37,6 +37,8 @@ def sanitize_verse_text(text: str) -> str:
     # Remove parentheses and brackets
     text = text.replace("(", "").replace(")", "")
     text = text.replace("[", "").replace("]", "")
+    # Remove KJV paragraph marks and other non-spoken formatting characters
+    text = text.replace("¶", "").replace("†", "")
     # Normalize excessive whitespace
     text = re.sub(r"\s+", " ", text).strip()
     return text
