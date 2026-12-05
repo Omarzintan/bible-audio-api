@@ -57,6 +57,9 @@ function handleRoot(): Response {
       "GET /api/chapters[?version=&voice=]",
       "GET /api/chapters/:version/:book/:chapter/audio[?voice=]",
       "GET /audio/:version/:voice/:book/:chapter",
+      "GET /api/text/:version/:book/:chapter",
+      "GET /api/text/:version/:book/:chapter/:verse",
+      "GET /api/text/:version/:book/:chapter/:start-:end",
       "GET /api/journeys",
       "GET /api/journeys/:id/metadata",
       "GET /api/journeys/:id/day/:day",
@@ -287,6 +290,145 @@ async function handleAudioHead(
   });
 }
 
+// ─── Text handlers ───────────────────────────────────────────────────────────
+
+interface VerseRow { verse_num: number; text: string }
+interface SegmentRow { verse_num: number; segment_order: number; text: string; attributes: string | null }
+interface FootnoteRow { verse_num: number; footnote_id: string; marker: string; content: string }
+
+function buildSegment(seg: SegmentRow): Record<string, unknown> {
+  const attrs = seg.attributes ? JSON.parse(seg.attributes) as Record<string, string> : null;
+  return {
+    order: seg.segment_order,
+    text: seg.text,
+    ...(attrs?.speaker ? { speaker: attrs.speaker } : {}),
+    ...(attrs?.footnote ? { footnote: attrs.footnote } : {}),
+  };
+}
+
+function assembleVerses(
+  verseRows: VerseRow[],
+  segmentRows: SegmentRow[],
+  footnoteRows: FootnoteRow[],
+): Record<string, unknown>[] {
+  const segsByVerse = new Map<number, ReturnType<typeof buildSegment>[]>();
+  for (const seg of segmentRows) {
+    if (!segsByVerse.has(seg.verse_num)) segsByVerse.set(seg.verse_num, []);
+    segsByVerse.get(seg.verse_num)!.push(buildSegment(seg));
+  }
+  const fnsByVerse = new Map<number, Record<string, unknown>[]>();
+  for (const fn of footnoteRows) {
+    if (!fnsByVerse.has(fn.verse_num)) fnsByVerse.set(fn.verse_num, []);
+    fnsByVerse.get(fn.verse_num)!.push({ id: fn.footnote_id, marker: fn.marker, content: fn.content });
+  }
+  return verseRows.map(v => ({
+    verse: v.verse_num,
+    text: v.text,
+    segments: segsByVerse.get(v.verse_num) ?? [],
+    ...(fnsByVerse.has(v.verse_num) ? { footnotes: fnsByVerse.get(v.verse_num) } : {}),
+  }));
+}
+
+async function queryText(
+  env: Env,
+  version: string,
+  book: string,
+  chapterNum: number,
+  verseFilter: string,
+  bindings: unknown[],
+): Promise<{ verseRows: VerseRow[]; segmentRows: SegmentRow[]; footnoteRows: FootnoteRow[] }> {
+  const [verseRes, segRes, fnRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT verse_num, text FROM verses
+       WHERE version = ? AND book_id = ? AND chapter_num = ?${verseFilter}
+       ORDER BY verse_num`,
+    ).bind(version, book, chapterNum, ...bindings)
+     .all<VerseRow>(),
+    env.DB.prepare(
+      `SELECT verse_num, segment_order, text, attributes FROM verse_segments
+       WHERE version = ? AND book_id = ? AND chapter_num = ?${verseFilter}
+       ORDER BY verse_num, segment_order`,
+    ).bind(version, book, chapterNum, ...bindings)
+     .all<SegmentRow>(),
+    env.DB.prepare(
+      `SELECT verse_num, footnote_id, marker, content FROM verse_footnotes
+       WHERE version = ? AND book_id = ? AND chapter_num = ?${verseFilter}
+       ORDER BY verse_num, footnote_id`,
+    ).bind(version, book, chapterNum, ...bindings)
+     .all<FootnoteRow>(),
+  ]);
+  return {
+    verseRows: verseRes.results,
+    segmentRows: segRes.results,
+    footnoteRows: fnRes.results,
+  };
+}
+
+async function handleTextChapter(
+  env: Env,
+  version: string,
+  book: string,
+  chapter: string,
+): Promise<Response> {
+  const chapterNum = parseInt(chapter, 10);
+  const { verseRows, segmentRows, footnoteRows } = await queryText(env, version, book, chapterNum, "", []);
+  if (!verseRows.length) {
+    return json({ error: `No text found for ${book} chapter ${chapter}` }, 404);
+  }
+  return json({
+    version, book, chapter: chapterNum,
+    verse_count: verseRows.length,
+    verses: assembleVerses(verseRows, segmentRows, footnoteRows),
+  });
+}
+
+async function handleTextVerse(
+  env: Env,
+  version: string,
+  book: string,
+  chapter: string,
+  verseStr: string,
+): Promise<Response> {
+  const chapterNum = parseInt(chapter, 10);
+  const verseNum = parseInt(verseStr, 10);
+  if (isNaN(verseNum)) return json({ error: `Invalid verse: ${verseStr}` }, 400);
+  const { verseRows, segmentRows, footnoteRows } = await queryText(
+    env, version, book, chapterNum, " AND verse_num = ?", [verseNum],
+  );
+  if (!verseRows.length) {
+    return json({ error: `No text found for ${book} ${chapter}:${verseStr}` }, 404);
+  }
+  const assembled = assembleVerses(verseRows, segmentRows, footnoteRows)[0];
+  return json({ version, book, chapter: chapterNum, ...assembled });
+}
+
+async function handleTextVerseRange(
+  env: Env,
+  version: string,
+  book: string,
+  chapter: string,
+  rangeStr: string,
+): Promise<Response> {
+  const chapterNum = parseInt(chapter, 10);
+  const parts = rangeStr.split("-").map(Number);
+  if (parts.length !== 2 || parts.some(isNaN) || parts[0] > parts[1]) {
+    return json({ error: `Invalid verse range: ${rangeStr}` }, 400);
+  }
+  const [start, end] = parts;
+  const { verseRows, segmentRows, footnoteRows } = await queryText(
+    env, version, book, chapterNum, " AND verse_num BETWEEN ? AND ?", [start, end],
+  );
+  if (!verseRows.length) {
+    return json({ error: `No text found for ${book} ${chapter}:${rangeStr}` }, 404);
+  }
+  return json({
+    version, book, chapter: chapterNum,
+    verse_range: rangeStr,
+    verse_count: verseRows.length,
+    verses: assembleVerses(verseRows, segmentRows, footnoteRows),
+  });
+}
+
 // ─── Journey handlers ───────────────────────────────────────────────────────────
 
 async function handleListJourneys(env: Env): Promise<Response> {
@@ -415,6 +557,27 @@ export default {
     if (audioMatch) {
       const [, version, voice, book, chapter] = audioMatch;
       return handleAudioProxy(request, env, version, voice, book, chapter);
+    }
+
+    // GET /api/text/:version/:book/:chapter/:start-:end  (verse range — must come before single verse)
+    const textRangeMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)\/(\d+-\d+)$/);
+    if (textRangeMatch) {
+      const [, version, book, chapter, range] = textRangeMatch;
+      return handleTextVerseRange(env, version, book, chapter, range);
+    }
+
+    // GET /api/text/:version/:book/:chapter/:verse
+    const textVerseMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)\/(\d+)$/);
+    if (textVerseMatch) {
+      const [, version, book, chapter, verse] = textVerseMatch;
+      return handleTextVerse(env, version, book, chapter, verse);
+    }
+
+    // GET /api/text/:version/:book/:chapter
+    const textChapterMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)$/);
+    if (textChapterMatch) {
+      const [, version, book, chapter] = textChapterMatch;
+      return handleTextChapter(env, version, book, chapter);
     }
 
     return json({ error: "Not found" }, 404);
