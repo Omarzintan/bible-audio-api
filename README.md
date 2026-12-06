@@ -1,6 +1,6 @@
 # Bible Audio API
 
-A pipeline for generating complete Bible narrations with millisecond-precise verse and word timestamps, served through a REST API. Audio is synthesized via ElevenLabs TTS on Modal CPU containers, stored in Cloudflare R2, and delivered through a Cloudflare Worker — enabling karaoke-style synchronized audio for any downstream app.
+A pipeline for generating complete Bible narrations with millisecond-precise verse and word timestamps, served through a REST API alongside rich Bible text — including red-letter segments, added text, and footnotes. Audio is synthesized via ElevenLabs TTS on Modal CPU containers, stored in Cloudflare R2, and delivered through a Cloudflare Worker — enabling karaoke-style synchronized audio for any downstream app.
 
 ---
 
@@ -13,7 +13,7 @@ Modal CPU Containers (25 concurrent)
         ↓
 Cloudflare R2 (audio/m4a files)
         ↓
-Cloudflare D1 (verse + word timestamps)
+Cloudflare D1 (verse + word timestamps, Bible text + segments + footnotes)
         ↓
 Cloudflare Worker (REST API)
 ```
@@ -30,10 +30,13 @@ Cloudflare Worker (REST API)
 | `GET /api/verses/{version}/{book}/{chapter}/{verse_range}/audio[?voice=]` | Single verse or range with timestamps |
 | `GET /audio/{version}/{voice}/{book}/{chapter}` | Stream raw M4A audio |
 | `GET /api/chapters?version=&voice=` | All chapter durations |
+| `GET /api/text/{version}/{book}/{chapter}` | Full chapter text with segments and footnotes |
+| `GET /api/text/{version}/{book}/{chapter}/{verse}` | Single verse with segments and footnotes |
+| `GET /api/text/{version}/{book}/{chapter}/{start}-{end}` | Verse range with segments and footnotes |
 | `GET /api/journeys` | Available reading journeys |
 | `GET /api/health` | Health check |
 
-### Examples
+### Audio Examples
 
 ```bash
 # Chapter metadata + timestamps
@@ -45,6 +48,42 @@ curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/verses/web/psa/
 # Stream audio directly
 curl -o gen_1.m4a "https://bible-audio-worker.bible-audio-api.workers.dev/audio/kjv/marcus/gen/1"
 ```
+
+### Text Examples
+
+```bash
+# Full chapter
+curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/text/web/gen/1"
+
+# Single verse — returns text, segments (with speaker/footnote attributes), footnotes
+curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/text/web/jhn/3/16"
+
+# Verse range
+curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/text/web/jhn/3/14-18"
+```
+
+#### Text response shape
+
+```json
+{
+  "version": "web",
+  "book": "jhn",
+  "chapter": 3,
+  "verse": 16,
+  "text": "For God so loved the world...",
+  "segments": [
+    { "order": 0, "text": "For God so loved the world...", "speaker": "Jesus" }
+  ],
+  "footnotes": [
+    { "id": "f1", "marker": "¹", "content": "The Hebrew word..." }
+  ]
+}
+```
+
+Segment attributes:
+- `speaker: "Jesus"` — red-letter text
+- `footnote: "f1"` — inline footnote marker (empty `text`, resolved in the `footnotes` array)
+- absent — normal text
 
 ---
 
@@ -121,6 +160,7 @@ Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 |---|---|
 | `modal/modal_generate_elevenlabs.py` | Main generation — synthesis + alignment + R2 upload |
 | `modal/modal_import_d1.py` | Import timestamps from Modal SQLite into Cloudflare D1 |
+| `modal/modal_import_text_d1.py` | Import Bible text, segments, and footnotes into D1 |
 | `modal/modal_import_journeys.py` | Import reading journey data into D1 |
 | `modal/modal_upload_data.py` | Upload local Bible DB files to Modal volume |
 | `modal/modal_clear_audio.py` | Delete audio files from Modal volume |
