@@ -301,8 +301,7 @@ function buildSegment(seg: SegmentRow): Record<string, unknown> {
   return {
     order: seg.segment_order,
     text: seg.text,
-    ...(attrs?.speaker ? { speaker: attrs.speaker } : {}),
-    ...(attrs?.footnote ? { footnote: attrs.footnote } : {}),
+    ...(attrs ?? {}),
   };
 }
 

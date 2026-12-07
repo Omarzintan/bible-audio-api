@@ -14,7 +14,9 @@ Usage:
     modal run modal/modal_import_text_d1.py --version kjv
     modal run modal/modal_import_text_d1.py --version web
     modal run modal/modal_import_text_d1.py --version kjv --dry-run
-    modal run modal/modal_import_text_d1.py --version kjv --reset
+    modal run modal/modal_import_text_d1.py --version kjv --reset   # drops ALL versions' text tables
+    modal run modal/modal_import_text_d1.py --version kjv --db-name bible.db --clear-version
+        # read /kjv/bible.db instead, and delete only existing kjv rows first
 
 Setup (first time — same secret as modal_import_d1.py):
     modal secret create d1-credentials \\
@@ -102,11 +104,18 @@ def _execute(session, url: str, headers: dict, sql: str, dry_run: bool) -> bool:
     if dry_run:
         print(f"  [DRY RUN] {sql[:120]}...")
         return True
-    for attempt in range(3):
-        resp = session.post(url, headers=headers, json={"sql": sql})
-        if resp.status_code == 429:
+    import requests
+    for attempt in range(5):
+        try:
+            resp = session.post(url, headers=headers, json={"sql": sql}, timeout=60)
+        except requests.exceptions.RequestException as e:
+            wait = 5 * (attempt + 1)
+            print(f"  Connection error ({type(e).__name__}) — retrying in {wait}s...")
+            time.sleep(wait)
+            continue
+        if resp.status_code == 429 or resp.status_code >= 500:
             wait = 10 * (attempt + 1)
-            print(f"  Rate limited — waiting {wait}s...")
+            print(f"  HTTP {resp.status_code} — waiting {wait}s...")
             time.sleep(wait)
             continue
         if not resp.ok:
@@ -141,7 +150,7 @@ def _build_insert(table: str, columns: list, rows: list) -> str:
     secrets=[modal.Secret.from_name("d1-credentials")],
     timeout=120,
 )
-def create_schema(dry_run: bool, reset: bool = False):
+def create_schema(dry_run: bool, reset: bool = False, clear_version: str = None):
     import requests
     token = os.environ["CLOUDFLARE_API_TOKEN"]
     account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"]
@@ -160,6 +169,12 @@ def create_schema(dry_run: bool, reset: bool = False):
         if not ok:
             raise RuntimeError(f"Schema creation failed: {stmt[:80]}")
     print("  Schema ready")
+    if clear_version:
+        safe = clear_version.replace("'", "''")
+        for table in ["verse_footnotes", "verse_segments", "verses", "books"]:
+            if not _execute(session, url, headers, f"DELETE FROM {table} WHERE version = '{safe}'", dry_run):
+                raise RuntimeError(f"Clear failed for {table}")
+        print(f"  Cleared existing '{clear_version}' rows")
 
 
 @app.function(
@@ -326,17 +341,20 @@ def import_footnotes(db_path: str, version: str, batch_size: int, dry_run: bool)
 
 
 @app.local_entrypoint()
-def main(version: str = "kjv", batch_size: int = 500, dry_run: bool = False, reset: bool = False):
-    db_path = f"{VOLUME_DATA_PATH}/{version}/bible_text.db"
+def main(version: str = "kjv", batch_size: int = 500, dry_run: bool = False, reset: bool = False,
+         db_name: str = "bible_text.db", clear_version: bool = False):
+    db_path = f"{VOLUME_DATA_PATH}/{version}/{db_name}"
     print(f"\nImporting bible text -> D1")
-    print(f"   version={version}  batch_size={batch_size}  dry_run={dry_run}  reset={reset}")
+    print(f"   version={version}  batch_size={batch_size}  dry_run={dry_run}  reset={reset}  clear_version={clear_version}")
     print(f"   source: {db_path}\n")
 
     if reset:
-        print("--reset will DROP and recreate all text tables before importing.")
+        print("--reset will DROP and recreate all text tables (all versions) before importing.")
+    if clear_version:
+        print(f"--clear-version will DELETE existing '{version}' text rows before importing.")
 
     print("Creating schema...")
-    create_schema.remote(dry_run=dry_run, reset=reset)
+    create_schema.remote(dry_run=dry_run, reset=reset, clear_version=version if clear_version else None)
 
     print("\nImporting tables...")
     results = [

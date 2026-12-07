@@ -120,6 +120,17 @@ mkdir -p /tmp/kjv_chapters
 conda run -n bible-audio-api modal volume get bible-data kjv/marcus/chapters /tmp/kjv_chapters
 ```
 
+> Always download into a fresh, empty directory. Reusing a directory from an earlier, partial download can leave you with a stale subset.
+
+**3a-verify. Confirm the download is complete:**
+
+```bash
+conda run -n bible-audio-api modal volume ls bible-data kjv/marcus/chapters | grep -c '\.json$'
+ls /tmp/kjv_chapters/chapters/*.json | wc -l
+```
+
+Both counts must match, and for a full Bible both should be **1189**. Do not continue if they differ. A KJV sync once ran on 1,134 of 1,189 JSONs, and the D1 import that followed silently lacked timestamps for 37 chapters even though their audio was in R2.
+
 **3b. Run the sync script:**
 
 ```bash
