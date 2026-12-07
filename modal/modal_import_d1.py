@@ -75,11 +75,18 @@ def _execute(session, url: str, headers: dict, sql: str, dry_run: bool) -> bool:
     if dry_run:
         print(f"  [DRY RUN] {sql[:120]}...")
         return True
-    for attempt in range(3):
-        resp = session.post(url, headers=headers, json={"sql": sql})
-        if resp.status_code == 429:
+    import requests
+    for attempt in range(5):
+        try:
+            resp = session.post(url, headers=headers, json={"sql": sql}, timeout=60)
+        except requests.exceptions.RequestException as e:
+            wait = 5 * (attempt + 1)
+            print(f"  Connection error ({type(e).__name__}) — retrying in {wait}s...")
+            time.sleep(wait)
+            continue
+        if resp.status_code == 429 or resp.status_code >= 500:
             wait = 10 * (attempt + 1)
-            print(f"  ⏳ Rate limited — waiting {wait}s...")
+            print(f"  HTTP {resp.status_code} — waiting {wait}s...")
             time.sleep(wait)
             continue
         if not resp.ok:
@@ -156,7 +163,7 @@ def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_p
     secrets=[modal.Secret.from_name("d1-credentials")],
     timeout=120,
 )
-def create_schema(dry_run: bool, reset: bool = False):
+def create_schema(dry_run: bool, reset: bool = False, clear: tuple = None):
     import requests
     token = os.environ["CLOUDFLARE_API_TOKEN"]
     account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"]
@@ -175,19 +182,30 @@ def create_schema(dry_run: bool, reset: bool = False):
         if not ok:
             raise RuntimeError(f"Schema creation failed: {stmt[:80]}")
     print("  ✅ Schema ready")
+    if clear:
+        version, voice = (s.replace("'", "''") for s in clear)
+        for table in ["word_timestamps", "verse_timestamps"]:
+            if not _execute(session, url, headers,
+                            f"DELETE FROM {table} WHERE version = '{version}' AND voice = '{voice}'",
+                            dry_run):
+                raise RuntimeError(f"Clear failed for {table}")
+        print(f"  🗑️  Cleared existing '{version}/{voice}' rows")
 
 
 @app.local_entrypoint()
-def main(batch_size: int = 500, dry_run: bool = False, reset: bool = False, version: str = "web", voice_alias: str = "marcus"):
+def main(batch_size: int = 500, dry_run: bool = False, reset: bool = False, version: str = "web", voice_alias: str = "marcus", clear_version: bool = False):
     db_path = f"{VOLUME_DATA_PATH}/{version}/{voice_alias}/audio_timestamps.db"
     print(f"\n📥 Importing audio_timestamps.db → D1")
     print(
-        f"   batch_size={batch_size}  dry_run={dry_run}  reset={reset}  version={version}  voice={voice_alias}\n")
+        f"   batch_size={batch_size}  dry_run={dry_run}  reset={reset}  version={version}  voice={voice_alias}  clear_version={clear_version}\n")
     if reset:
         print("⚠️  --reset will DROP and recreate both tables before importing.")
+    if clear_version:
+        print(f"⚠️  --clear-version will DELETE all existing '{version}/{voice_alias}' timestamp rows before importing.")
 
     print("📐 Creating schema...")
-    create_schema.remote(dry_run=dry_run, reset=reset)
+    create_schema.remote(dry_run=dry_run, reset=reset,
+                         clear=(version, voice_alias) if clear_version else None)
 
     tables = [
         ("verse_timestamps", ["verse_ref", "start_ms", "end_ms", "file_path"]),
