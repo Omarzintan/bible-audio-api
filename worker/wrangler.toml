@@ -1,6 +1,7 @@
 name = "bible-audio-worker"
 main = "src/index.ts"
 compatibility_date = "2024-09-23"
+workers_dev = true
 
 routes = [
   { pattern = "api.cadencebible.org", custom_domain = true }
