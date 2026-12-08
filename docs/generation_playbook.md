@@ -170,11 +170,11 @@ conda run -n bible-audio-api modal run modal/modal_import_d1.py \
 
 ```bash
 # Chapter metadata + timestamps
-curl -s "https://bible-audio-worker.bible-audio-api.workers.dev/api/chapters/kjv/gen/1/audio?voice=marcus" | python3 -m json.tool | head -20
+curl -s "https://api.cadencebible.org/api/chapters/kjv/gen/1/audio?voice=marcus" | python3 -m json.tool | head -20
 
 # Audio stream
 curl -s -o /dev/null -w "HTTP %{http_code} | %{content_type} | %{size_download} bytes" \
-  "https://bible-audio-worker.bible-audio-api.workers.dev/audio/kjv/marcus/gen/1"
+  "https://api.cadencebible.org/audio/kjv/marcus/gen/1"
 ```
 
 Both should return HTTP 200 with valid data.

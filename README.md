@@ -22,7 +22,7 @@ Cloudflare Worker (REST API)
 
 ## API
 
-**Base URL**: `https://bible-audio-worker.bible-audio-api.workers.dev`
+**Base URL**: `https://api.cadencebible.org`
 
 | Endpoint | Description |
 |---|---|
@@ -40,26 +40,26 @@ Cloudflare Worker (REST API)
 
 ```bash
 # Chapter metadata + timestamps
-curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/chapters/kjv/gen/1/audio?voice=marcus"
+curl "https://api.cadencebible.org/api/chapters/kjv/gen/1/audio?voice=marcus"
 
 # Specific verse range
-curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/verses/web/psa/23/1-6/audio?voice=marcus"
+curl "https://api.cadencebible.org/api/verses/web/psa/23/1-6/audio?voice=marcus"
 
 # Stream audio directly
-curl -o gen_1.m4a "https://bible-audio-worker.bible-audio-api.workers.dev/audio/kjv/marcus/gen/1"
+curl -o gen_1.m4a "https://api.cadencebible.org/audio/kjv/marcus/gen/1"
 ```
 
 ### Text Examples
 
 ```bash
 # Full chapter
-curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/text/web/gen/1"
+curl "https://api.cadencebible.org/api/text/web/gen/1"
 
 # Single verse — returns text, segments (with speaker/footnote attributes), footnotes
-curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/text/web/jhn/3/16"
+curl "https://api.cadencebible.org/api/text/web/jhn/3/16"
 
 # Verse range
-curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/text/web/jhn/3/14-18"
+curl "https://api.cadencebible.org/api/text/web/jhn/3/14-18"
 ```
 
 #### Text response shape

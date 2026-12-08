@@ -18,12 +18,17 @@ const CORS: HeadersInit = {
   "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length",
 };
 
+const CACHE_DATA = "public, max-age=86400";
+const CACHE_SHORT = "public, max-age=3600";
+const CACHE_NONE = "no-store";
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, cacheControl?: string): Response {
+  const cc = cacheControl ?? (status === 200 ? CACHE_DATA : CACHE_NONE);
   return new Response(JSON.stringify(data, null, 2), {
     status,
-    headers: { "Content-Type": "application/json", ...CORS },
+    headers: { "Content-Type": "application/json", "Cache-Control": cc, ...CORS },
   });
 }
 
@@ -66,7 +71,7 @@ function handleRoot(): Response {
       "GET /api/journeys/:id/metadata",
       "GET /api/journeys/:id/day/:day",
     ],
-  });
+  }, 200, CACHE_SHORT);
 }
 
 async function handleHealth(env: Env): Promise<Response> {
@@ -74,7 +79,7 @@ async function handleHealth(env: Env): Promise<Response> {
     const result = await env.DB
       .prepare("SELECT COUNT(*) as count FROM verse_timestamps")
       .first<{ count: number }>();
-    return json({ status: "ok", verse_count: result?.count ?? 0 });
+    return json({ status: "ok", verse_count: result?.count ?? 0 }, 200, CACHE_NONE);
   } catch (err) {
     return json({ status: "error", message: String(err) }, 500);
   }
@@ -228,8 +233,8 @@ async function handleAudioProxy(
   if (rangeHeader) {
     const m = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
     if (m) {
-      const start = m[1] ? parseInt(m[1]) : undefined;
-      const end = m[2] ? parseInt(m[2]) : undefined;
+      const start = m[1] ? parseInt(m[1], 10) : undefined;
+      const end = m[2] ? parseInt(m[2], 10) : undefined;
       if (start !== undefined && end !== undefined) {
         rangeOpt = { offset: start, length: end - start + 1 };
       } else if (start !== undefined) {
@@ -248,7 +253,7 @@ async function handleAudioProxy(
   const headers = new Headers({
     "Content-Type": "audio/mp4",
     "Accept-Ranges": "bytes",
-    "Cache-Control": "public, max-age=86400",
+    "Cache-Control": CACHE_DATA,
     ...CORS,
   });
 
@@ -283,7 +288,7 @@ async function handleAudioHead(
       "Content-Type": "audio/mp4",
       "Accept-Ranges": "bytes",
       "Content-Length": String(object.size),
-      "Cache-Control": "public, max-age=86400",
+      "Cache-Control": CACHE_DATA,
       ...CORS,
     },
   });
@@ -441,7 +446,7 @@ async function handleListJourneys(env: Env): Promise<Response> {
   const rows = await env.DB
     .prepare("SELECT id, title, description, icon FROM journeys ORDER BY rowid")
     .all<{ id: string; title: string; description: string; icon: string }>();
-  return json(rows.results);
+  return json(rows.results, 200, CACHE_SHORT);
 }
 
 async function handleJourneyMetadata(env: Env, journeyId: string): Promise<Response> {
@@ -454,7 +459,7 @@ async function handleJourneyMetadata(env: Env, journeyId: string): Promise<Respo
     .bind(journeyId)
     .first<{ id: string; title: string; description: string; icon: string; total_days: number; total_chapters: number; total_listening_time: string }>();
   if (!row) return json({ error: `Journey '${journeyId}' not found` }, 404);
-  return json(row);
+  return json(row, 200, CACHE_SHORT);
 }
 
 async function handleJourneyDay(env: Env, journeyId: string, day: number): Promise<Response> {
@@ -487,7 +492,7 @@ async function handleJourneyDay(env: Env, journeyId: string, day: number): Promi
     return { chapters: chs, total_duration: total, formatted_time: `${m}m ${sec}s` };
   };
 
-  return json({ day, day_session: sessionObj(dayChapters), night_session: sessionObj(nightChapters) });
+  return json({ day, day_session: sessionObj(dayChapters), night_session: sessionObj(nightChapters) }, 200, CACHE_SHORT);
 }
 
 // ─── Analytics helpers ────────────────────────────────────────────────────────
@@ -525,7 +530,7 @@ export default {
     const start = Date.now();
     let response: Response;
     try {
-      response = await handleRequest(request, env);
+      response = await handleRequest(request, env, ctx);
     } catch (err) {
       console.error("Unhandled error:", err);
       response = json({ error: "Internal server error" }, 500);
@@ -546,9 +551,9 @@ export default {
   },
 };
 
-async function handleRequest(request: Request, env: Env): Promise<Response> {
+async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: CORS });
+    return new Response(null, { status: 204, headers: { ...CORS, "Access-Control-Max-Age": "86400" } });
   }
 
   // Rate limit: 100 requests per minute per IP
@@ -557,7 +562,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   if (!success) {
     return new Response(JSON.stringify({ error: "Too many requests. Please slow down." }), {
       status: 429,
-      headers: { "Content-Type": "application/json", "Retry-After": "60", ...CORS },
+      headers: { "Content-Type": "application/json", "Cache-Control": CACHE_NONE, "Retry-After": "60", ...CORS },
     });
   }
 
@@ -573,6 +578,31 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") {
     return json({ error: "Method not allowed" }, 405);
   }
+
+  const useCache = path !== "/api/health" && !request.headers.has("Range");
+  const cache = caches.default;
+  const cacheKey = useCache ? new Request(url.toString(), { method: "GET" }) : null;
+
+  if (cacheKey) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const headers = new Headers(cached.headers);
+      headers.set("X-Cache", "HIT");
+      return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
+    }
+  }
+
+  const response = await routeGet(request, env, url, path);
+
+  if (cacheKey && response.status === 200 && response.headers.get("Cache-Control")?.includes("public")) {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
+    response.headers.set("X-Cache", "MISS");
+  }
+
+  return response;
+}
+
+async function routeGet(request: Request, env: Env, url: URL, path: string): Promise<Response> {
 
   if (path === "/") return handleRoot();
   if (path === "/api/health") return handleHealth(env);

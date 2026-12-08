@@ -2,6 +2,10 @@ name = "bible-audio-worker"
 main = "src/index.ts"
 compatibility_date = "2024-09-23"
 
+routes = [
+  { pattern = "api.cadencebible.org", custom_domain = true }
+]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "bible-audio-timestamps"
