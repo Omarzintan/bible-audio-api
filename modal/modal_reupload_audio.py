@@ -42,7 +42,12 @@ def reupload_chapters(version: str, voice: str, chapters: list, dry_run: bool) -
 
     results = {"uploaded": [], "missing": [], "failed": []}
     for spec in chapters:
-        book, chapter = spec.split("/")
+        parts = spec.split("/")
+        if len(parts) != 2 or not all(parts):
+            print(f"  Invalid chapter spec: {spec}")
+            results["failed"].append(spec)
+            continue
+        book, chapter = parts
         vol_path = f"{VOLUME_AUDIO_PATH}/m4a/{version}/{voice}/{book}/{book}_{chapter}.m4a"
         r2_key = f"audio/{version}/{voice}/{book}/{book}_{chapter}.m4a"
         if not os.path.exists(vol_path):
@@ -65,6 +70,10 @@ def reupload_chapters(version: str, voice: str, chapters: list, dry_run: bool) -
 
 @app.local_entrypoint()
 def main(version: str = "web", voice: str = "marcus", chapters: str = "", dry_run: bool = False):
+    for s in (version, voice):
+        if ".." in s or "/" in s:
+            print(f"Invalid value: {s}")
+            sys.exit(1)
     specs = [c.strip() for c in chapters.split(",") if c.strip()]
     if not specs:
         print("No chapters specified. Use --chapters \"book/ch,book/ch,...\"")

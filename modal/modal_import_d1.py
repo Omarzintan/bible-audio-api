@@ -17,7 +17,6 @@ Setup (first time):
 """
 
 import modal
-import os
 import sys
 
 data_volume = modal.Volume.from_name("bible-data", create_if_missing=False)
@@ -28,6 +27,7 @@ app = modal.App("bible-audio-import-d1")
 image = (
     modal.Image.debian_slim(python_version="3.10")
     .pip_install("requests")
+    .add_local_file("modal/d1_utils.py", remote_path="/app/d1_utils.py")
 )
 
 SCHEMA_SQL = """
@@ -62,60 +62,6 @@ DROP TABLE IF EXISTS verse_timestamps;
 """
 
 
-def _d1_url(account_id: str, db_id: str) -> str:
-    return f"https://api.cloudflare.com/client/v4/accounts/{account_id}/d1/database/{db_id}/query"
-
-
-def _headers(token: str) -> dict:
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-
-def _execute(session, url: str, headers: dict, sql: str, dry_run: bool) -> bool:
-    import time
-    if dry_run:
-        print(f"  [DRY RUN] {sql[:120]}...")
-        return True
-    import requests
-    for attempt in range(5):
-        try:
-            resp = session.post(url, headers=headers, json={"sql": sql}, timeout=60)
-        except requests.exceptions.RequestException as e:
-            wait = 5 * (attempt + 1)
-            print(f"  Connection error ({type(e).__name__}) — retrying in {wait}s...")
-            time.sleep(wait)
-            continue
-        if resp.status_code == 429 or resp.status_code >= 500:
-            wait = 10 * (attempt + 1)
-            print(f"  HTTP {resp.status_code} — waiting {wait}s...")
-            time.sleep(wait)
-            continue
-        if not resp.ok:
-            print(f"  ❌ HTTP {resp.status_code}: {resp.text[:300]}")
-            return False
-        data = resp.json()
-        if not data.get("success"):
-            print(f"  ❌ D1 error: {data.get('errors')}")
-            return False
-        return True
-    return False
-
-
-def _build_insert(table: str, columns: list, rows: list) -> str:
-    col_str = ", ".join(columns)
-    values = []
-    for row in rows:
-        escaped = []
-        for v in row:
-            if v is None:
-                escaped.append("NULL")
-            elif isinstance(v, str):
-                escaped.append("'" + v.replace("'", "''") + "'")
-            else:
-                escaped.append(str(v))
-        values.append(f"({', '.join(escaped)})")
-    return f"INSERT OR REPLACE INTO {table} ({col_str}) VALUES {', '.join(values)};"
-
-
 @app.function(
     image=image,
     volumes={VOLUME_DATA_PATH: data_volume},
@@ -125,12 +71,12 @@ def _build_insert(table: str, columns: list, rows: list) -> str:
 def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_path: str, version: str, voice_alias: str) -> dict:
     import sqlite3
     import requests
+    import sys as _sys
 
-    token = os.environ["CLOUDFLARE_API_TOKEN"]
-    account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"]
-    db_id = os.environ["D1_DATABASE_ID"]
-    url = _d1_url(account_id, db_id)
-    headers = _headers(token)
+    _sys.path.insert(0, "/app")
+    from d1_utils import build_insert, d1_config, execute
+
+    url, headers = d1_config()
 
     conn = sqlite3.connect(db_path)
     rows = conn.execute(f"SELECT {', '.join(columns)} FROM {table}").fetchall()
@@ -145,8 +91,8 @@ def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_p
     while i < total:
         batch = [(version, voice_alias) +
                  row for row in rows[i:i + batch_size]]
-        sql = _build_insert(table, all_columns, batch)
-        ok = _execute(session, url, headers, sql, dry_run)
+        sql, params = build_insert(table, all_columns, batch)
+        ok = execute(session, url, headers, sql, dry_run, params)
         if not ok:
             return {"table": table, "inserted": i, "total": total, "ok": False}
         i += len(batch)
@@ -163,31 +109,32 @@ def import_table(table: str, columns: list, batch_size: int, dry_run: bool, db_p
     secrets=[modal.Secret.from_name("d1-credentials")],
     timeout=120,
 )
-def create_schema(dry_run: bool, reset: bool = False, clear: tuple = None):
+def create_schema(dry_run: bool, reset: bool = False, clear: tuple[str, str] | None = None):
     import requests
-    token = os.environ["CLOUDFLARE_API_TOKEN"]
-    account_id = os.environ["CLOUDFLARE_ACCOUNT_ID"]
-    db_id = os.environ["D1_DATABASE_ID"]
-    url = _d1_url(account_id, db_id)
-    headers = _headers(token)
+    import sys as _sys
+
+    _sys.path.insert(0, "/app")
+    from d1_utils import d1_config, execute
+
+    url, headers = d1_config()
     session = requests.Session()
     if reset:
         for stmt in [s.strip() for s in RESET_SQL.split(";") if s.strip()]:
-            ok = _execute(session, url, headers, stmt, dry_run)
+            ok = execute(session, url, headers, stmt, dry_run)
             if not ok:
                 raise RuntimeError(f"Reset failed: {stmt[:80]}")
         print("  🗑️  Tables dropped")
     for stmt in [s.strip() for s in SCHEMA_SQL.split(";") if s.strip()]:
-        ok = _execute(session, url, headers, stmt, dry_run)
+        ok = execute(session, url, headers, stmt, dry_run)
         if not ok:
             raise RuntimeError(f"Schema creation failed: {stmt[:80]}")
     print("  ✅ Schema ready")
     if clear:
-        version, voice = (s.replace("'", "''") for s in clear)
+        version, voice = clear
         for table in ["word_timestamps", "verse_timestamps"]:
-            if not _execute(session, url, headers,
-                            f"DELETE FROM {table} WHERE version = '{version}' AND voice = '{voice}'",
-                            dry_run):
+            if not execute(session, url, headers,
+                           f"DELETE FROM {table} WHERE version = ? AND voice = ?",
+                           dry_run, [version, voice]):
                 raise RuntimeError(f"Clear failed for {table}")
         print(f"  🗑️  Cleared existing '{version}/{voice}' rows")
 

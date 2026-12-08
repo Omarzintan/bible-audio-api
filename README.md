@@ -82,6 +82,7 @@ curl "https://bible-audio-worker.bible-audio-api.workers.dev/api/text/web/jhn/3/
 
 Segment attributes:
 - `speaker: "Jesus"` — red-letter text
+- `transChange: "added"` — translator-added text (italicized in print KJV editions)
 - `footnote: "f1"` — inline footnote marker (empty `text`, resolved in the `footnotes` array)
 - absent — normal text
 

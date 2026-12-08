@@ -159,10 +159,10 @@ Push verse and word timestamps from the Modal SQLite DB into D1 so the Worker AP
 
 ```bash
 conda run -n bible-audio-api modal run modal/modal_import_d1.py \
-  --version kjv --voice-alias marcus
+  --version kjv --voice-alias marcus --clear-version
 ```
 
-This uses `INSERT OR REPLACE` so it is safe to re-run. Rows from other versions/voices are untouched.
+`--clear-version` deletes all timestamp rows for this `version`/`voice` before importing; rows from other versions/voices are untouched. **Always pass it when re-importing.** `INSERT OR REPLACE` only overwrites rows that share a `(version, voice, verse_ref, word_index)` key, so orphaned indices from an older indexing scheme survive otherwise — this once left every WEB verse with its first three words duplicated in the API. Note the version's timestamps are briefly absent from the API between the clear and the import completing.
 
 ---
 

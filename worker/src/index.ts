@@ -2,6 +2,7 @@ export interface Env {
   DB: D1Database;
   AUDIO_BUCKET: R2Bucket;
   RATE_LIMITER: RateLimit;
+  ANALYTICS: AnalyticsEngineDataset;
 }
 
 interface RateLimit {
@@ -34,14 +35,15 @@ function audioUrl(origin: string, version: string, voice: string, book: string, 
   return `${origin}/audio/${version}/${voice}/${book}/${chapter}`;
 }
 
-function parseVerseRange(rangeStr: string): number[] | null {
-  const parts = rangeStr.split("-").map(Number);
-  if (parts.some(isNaN)) return null;
-  if (parts.length === 1) return [parts[0]];
-  if (parts.length === 2 && parts[0] <= parts[1]) {
-    return Array.from({ length: parts[1] - parts[0] + 1 }, (_, i) => parts[0] + i);
-  }
-  return null;
+const MAX_CHAPTER_VERSES = 176; // Psalm 119 — the largest chapter
+
+function parseVerseRange(rangeStr: string, maxVerses = 98): number[] | null {
+  const m = rangeStr.match(/^(\d+)(?:-(\d+))?$/);
+  if (!m) return null;
+  const start = parseInt(m[1], 10);
+  const end = m[2] !== undefined ? parseInt(m[2], 10) : start;
+  if (start < 1 || end < 1 || start > end || end - start + 1 > maxVerses) return null;
+  return Array.from({ length: end - start + 1 }, (_, i) => start + i);
 }
 
 // ─── Route handlers ───────────────────────────────────────────────────────────
@@ -89,10 +91,7 @@ async function handleVerseAudio(
 ): Promise<Response> {
   const verseNums = parseVerseRange(verseRangeStr);
   if (!verseNums) {
-    return json({ error: `Invalid verse range: ${verseRangeStr}` }, 400);
-  }
-  if (verseNums.length > 98) {
-    return json({ error: "Verse range too large (max 98). Use /api/chapters/:version/:book/:chapter/audio for full chapters." }, 400);
+    return json({ error: `Invalid verse range (max 98): ${verseRangeStr}. Use /api/chapters/:version/:book/:chapter/audio for full chapters.` }, 400);
   }
 
   const verseRefs = verseNums.map(v => `${book}.${chapter}.${v}`);
@@ -129,7 +128,7 @@ async function handleVerseAudio(
   return json({
     audio_url: audioUrl(origin, version, voice, book, chapter),
     book,
-    chapter: parseInt(chapter),
+    chapter: parseInt(chapter, 10),
     verse_range: verseRangeStr,
     start_ms: startMs,
     end_ms: endMs,
@@ -200,7 +199,7 @@ async function handleChapterAudio(
   return json({
     audio_url: audioUrl(origin, version, voice, book, chapter),
     book,
-    chapter: parseInt(chapter),
+    chapter: parseInt(chapter, 10),
     verse_count: verseRows.results.length,
     start_ms: startMs,
     end_ms: endMs,
@@ -297,7 +296,14 @@ interface SegmentRow { verse_num: number; segment_order: number; text: string; a
 interface FootnoteRow { verse_num: number; footnote_id: string; marker: string; content: string }
 
 function buildSegment(seg: SegmentRow): Record<string, unknown> {
-  const attrs = seg.attributes ? JSON.parse(seg.attributes) as Record<string, string> : null;
+  let attrs: Record<string, unknown> | null = null;
+  if (seg.attributes) {
+    try {
+      attrs = JSON.parse(seg.attributes) as Record<string, unknown>;
+    } catch {
+      // malformed attributes — serve the segment without them
+    }
+  }
   return {
     order: seg.segment_order,
     text: seg.text,
@@ -409,11 +415,12 @@ async function handleTextVerseRange(
   rangeStr: string,
 ): Promise<Response> {
   const chapterNum = parseInt(chapter, 10);
-  const parts = rangeStr.split("-").map(Number);
-  if (parts.length !== 2 || parts.some(isNaN) || parts[0] > parts[1]) {
+  const verseNums = parseVerseRange(rangeStr, MAX_CHAPTER_VERSES);
+  if (!verseNums) {
     return json({ error: `Invalid verse range: ${rangeStr}` }, 400);
   }
-  const [start, end] = parts;
+  const start = verseNums[0];
+  const end = verseNums[verseNums.length - 1];
   const { verseRows, segmentRows, footnoteRows } = await queryText(
     env, version, book, chapterNum, " AND verse_num BETWEEN ? AND ?", [start, end],
   );
@@ -483,102 +490,154 @@ async function handleJourneyDay(env: Env, journeyId: string, day: number): Promi
   return json({ day, day_session: sessionObj(dayChapters), night_session: sessionObj(nightChapters) });
 }
 
+// ─── Analytics helpers ────────────────────────────────────────────────────────
+
+function routeLabel(path: string): string {
+  if (path === "/") return "root";
+  if (path === "/api/health") return "api/health";
+  if (path === "/api/chapters") return "api/chapters";
+  if (path === "/api/journeys") return "api/journeys";
+  if (/^\/api\/journeys\/[^/]+\/metadata$/.test(path)) return "api/journeys/metadata";
+  if (/^\/api\/journeys\/[^/]+\/day\/\d+$/.test(path)) return "api/journeys/day";
+  if (/^\/api\/verses\/[^/]+\/[^/]+\/\d+\/[^/]+\/audio$/.test(path)) return "api/verses/audio";
+  if (/^\/api\/chapters\/[^/]+\/[^/]+\/\d+\/audio$/.test(path)) return "api/chapters/audio";
+  if (/^\/audio\/[^/]+\/[^/]+\/[^/]+\/\d+$/.test(path)) return "audio/proxy";
+  if (/^\/api\/text\/[^/]+\/[^/]+\/\d+\/\d+-\d+$/.test(path)) return "api/text/range";
+  if (/^\/api\/text\/[^/]+\/[^/]+\/\d+\/\d+$/.test(path)) return "api/text/verse";
+  if (/^\/api\/text\/[^/]+\/[^/]+\/\d+$/.test(path)) return "api/text/chapter";
+  return "other";
+}
+
+function parseDims(path: string): { version: string; book: string } {
+  const seg = path.split("/").filter(Boolean);
+  // /audio/:version/:voice/:book/:chapter
+  if (seg[0] === "audio" && seg.length === 5) return { version: seg[1], book: seg[3] };
+  // /api/{verses,chapters,text}/:version/:book/...
+  if (seg[0] === "api" && ["verses", "chapters", "text"].includes(seg[1] ?? "") && seg.length >= 4)
+    return { version: seg[2], book: seg[3] };
+  return { version: "-", book: "-" };
+}
+
 // ─── Main fetch handler ───────────────────────────────────────────────────────
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS });
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const start = Date.now();
+    let response: Response;
+    try {
+      response = await handleRequest(request, env);
+    } catch (err) {
+      console.error("Unhandled error:", err);
+      response = json({ error: "Internal server error" }, 500);
     }
-
-    // Rate limit: 100 requests per minute per IP
-    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-    const { success } = await env.RATE_LIMITER.limit({ key: ip });
-    if (!success) {
-      return new Response(JSON.stringify({ error: "Too many requests. Please slow down." }), {
-        status: 429,
-        headers: { "Content-Type": "application/json", "Retry-After": "60", ...CORS },
+    try {
+      const path = new URL(request.url).pathname;
+      const route = routeLabel(path);
+      const dims = parseDims(path);
+      env.ANALYTICS.writeDataPoint({
+        blobs: [request.method, route, dims.version, dims.book],
+        doubles: [response.status, Date.now() - start],
+        indexes: [route],
       });
+    } catch {
+      // analytics must never break request handling
     }
-
-    const url = new URL(request.url);
-    const path = url.pathname;
-
-    if (request.method === "HEAD") {
-      const m = path.match(/^\/audio\/([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/);
-      if (m) return handleAudioHead(env, m[1], m[2], m[3], m[4]);
-      return new Response(null, { status: 405, headers: CORS });
-    }
-
-    if (request.method !== "GET") {
-      return json({ error: "Method not allowed" }, 405);
-    }
-
-    if (path === "/") return handleRoot();
-    if (path === "/api/health") return handleHealth(env);
-
-    // GET /api/journeys
-    if (path === "/api/journeys") return handleListJourneys(env);
-
-    // GET /api/journeys/:id/metadata
-    const journeyMetaMatch = path.match(/^\/api\/journeys\/([^/]+)\/metadata$/);
-    if (journeyMetaMatch) return handleJourneyMetadata(env, journeyMetaMatch[1]);
-
-    // GET /api/journeys/:id/day/:day
-    const journeyDayMatch = path.match(/^\/api\/journeys\/([^/]+)\/day\/(\d+)$/);
-    if (journeyDayMatch) return handleJourneyDay(env, journeyDayMatch[1], parseInt(journeyDayMatch[2], 10));
-
-    // GET /api/verses/:version/:book/:chapter/:verse_range/audio
-    const verseMatch = path.match(/^\/api\/verses\/([^/]+)\/([^/]+)\/(\d+)\/([^/]+)\/audio$/);
-    if (verseMatch) {
-      const [, version, book, chapter, verseRange] = verseMatch;
-      const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
-      return handleVerseAudio(env, version, book, chapter, verseRange, voice, url.origin);
-    }
-
-    // GET /api/chapters?version=&voice=  (all chapter durations)
-    if (path === "/api/chapters") {
-      const version = url.searchParams.get("version") ?? "kjv";
-      const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
-      return handleAllChapterDurations(env, version, voice);
-    }
-
-    // GET /api/chapters/:version/:book/:chapter/audio
-    const chapterMatch = path.match(/^\/api\/chapters\/([^/]+)\/([^/]+)\/(\d+)\/audio$/);
-    if (chapterMatch) {
-      const [, version, book, chapter] = chapterMatch;
-      const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
-      return handleChapterAudio(env, version, book, chapter, voice, url.origin);
-    }
-
-    // GET /audio/:version/:voice/:book/:chapter  (R2 proxy)
-    const audioMatch = path.match(/^\/audio\/([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/);
-    if (audioMatch) {
-      const [, version, voice, book, chapter] = audioMatch;
-      return handleAudioProxy(request, env, version, voice, book, chapter);
-    }
-
-    // GET /api/text/:version/:book/:chapter/:start-:end  (verse range — must come before single verse)
-    const textRangeMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)\/(\d+-\d+)$/);
-    if (textRangeMatch) {
-      const [, version, book, chapter, range] = textRangeMatch;
-      return handleTextVerseRange(env, version, book, chapter, range);
-    }
-
-    // GET /api/text/:version/:book/:chapter/:verse
-    const textVerseMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)\/(\d+)$/);
-    if (textVerseMatch) {
-      const [, version, book, chapter, verse] = textVerseMatch;
-      return handleTextVerse(env, version, book, chapter, verse);
-    }
-
-    // GET /api/text/:version/:book/:chapter
-    const textChapterMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)$/);
-    if (textChapterMatch) {
-      const [, version, book, chapter] = textChapterMatch;
-      return handleTextChapter(env, version, book, chapter);
-    }
-
-    return json({ error: "Not found" }, 404);
+    return response;
   },
 };
+
+async function handleRequest(request: Request, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS });
+  }
+
+  // Rate limit: 100 requests per minute per IP
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const { success } = await env.RATE_LIMITER.limit({ key: ip });
+  if (!success) {
+    return new Response(JSON.stringify({ error: "Too many requests. Please slow down." }), {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Retry-After": "60", ...CORS },
+    });
+  }
+
+  const url = new URL(request.url);
+  const path = url.pathname;
+
+  if (request.method === "HEAD") {
+    const m = path.match(/^\/audio\/([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/);
+    if (m) return handleAudioHead(env, m[1], m[2], m[3], m[4]);
+    return new Response(null, { status: 405, headers: CORS });
+  }
+
+  if (request.method !== "GET") {
+    return json({ error: "Method not allowed" }, 405);
+  }
+
+  if (path === "/") return handleRoot();
+  if (path === "/api/health") return handleHealth(env);
+
+  // GET /api/journeys
+  if (path === "/api/journeys") return handleListJourneys(env);
+
+  // GET /api/journeys/:id/metadata
+  const journeyMetaMatch = path.match(/^\/api\/journeys\/([^/]+)\/metadata$/);
+  if (journeyMetaMatch) return handleJourneyMetadata(env, journeyMetaMatch[1]);
+
+  // GET /api/journeys/:id/day/:day
+  const journeyDayMatch = path.match(/^\/api\/journeys\/([^/]+)\/day\/(\d+)$/);
+  if (journeyDayMatch) return handleJourneyDay(env, journeyDayMatch[1], parseInt(journeyDayMatch[2], 10));
+
+  // GET /api/verses/:version/:book/:chapter/:verse_range/audio
+  const verseMatch = path.match(/^\/api\/verses\/([^/]+)\/([^/]+)\/(\d+)\/([^/]+)\/audio$/);
+  if (verseMatch) {
+    const [, version, book, chapter, verseRange] = verseMatch;
+    const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
+    return handleVerseAudio(env, version, book, chapter, verseRange, voice, url.origin);
+  }
+
+  // GET /api/chapters?version=&voice=  (all chapter durations)
+  if (path === "/api/chapters") {
+    const version = url.searchParams.get("version") ?? "kjv";
+    const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
+    return handleAllChapterDurations(env, version, voice);
+  }
+
+  // GET /api/chapters/:version/:book/:chapter/audio
+  const chapterMatch = path.match(/^\/api\/chapters\/([^/]+)\/([^/]+)\/(\d+)\/audio$/);
+  if (chapterMatch) {
+    const [, version, book, chapter] = chapterMatch;
+    const voice = url.searchParams.get("voice") ?? DEFAULT_VOICE;
+    return handleChapterAudio(env, version, book, chapter, voice, url.origin);
+  }
+
+  // GET /audio/:version/:voice/:book/:chapter  (R2 proxy)
+  const audioMatch = path.match(/^\/audio\/([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/);
+  if (audioMatch) {
+    const [, version, voice, book, chapter] = audioMatch;
+    return handleAudioProxy(request, env, version, voice, book, chapter);
+  }
+
+  // GET /api/text/:version/:book/:chapter/:start-:end  (verse range — must come before single verse)
+  const textRangeMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)\/(\d+-\d+)$/);
+  if (textRangeMatch) {
+    const [, version, book, chapter, range] = textRangeMatch;
+    return handleTextVerseRange(env, version, book, chapter, range);
+  }
+
+  // GET /api/text/:version/:book/:chapter/:verse
+  const textVerseMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)\/(\d+)$/);
+  if (textVerseMatch) {
+    const [, version, book, chapter, verse] = textVerseMatch;
+    return handleTextVerse(env, version, book, chapter, verse);
+  }
+
+  // GET /api/text/:version/:book/:chapter
+  const textChapterMatch = path.match(/^\/api\/text\/([^/]+)\/([^/]+)\/(\d+)$/);
+  if (textChapterMatch) {
+    const [, version, book, chapter] = textChapterMatch;
+    return handleTextChapter(env, version, book, chapter);
+  }
+
+  return json({ error: "Not found" }, 404);
+}
