@@ -1,6 +1,6 @@
 # Bible Audio API — Flutter Integration Guide
 
-**Base URL:** `https://bible-audio-worker.bible-audio-api.workers.dev`
+**Base URL:** `https://api.cadencebible.org`
 
 ---
 

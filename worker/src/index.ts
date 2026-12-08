@@ -247,7 +247,7 @@ async function handleAudioProxy(
 
   const object = await env.AUDIO_BUCKET.get(key, rangeOpt ? { range: rangeOpt } : undefined);
   if (!object) {
-    return new Response("Audio not found", { status: 404, headers: CORS });
+    return new Response("Audio not found", { status: 404, headers: { ...CORS, "Cache-Control": CACHE_NONE } });
   }
 
   const headers = new Headers({
@@ -280,7 +280,7 @@ async function handleAudioHead(
   const key = r2Key(version, voice, book, chapter);
   const object = await env.AUDIO_BUCKET.head(key);
   if (!object) {
-    return new Response(null, { status: 404, headers: CORS });
+    return new Response(null, { status: 404, headers: { ...CORS, "Cache-Control": CACHE_NONE } });
   }
   return new Response(null, {
     status: 200,
@@ -572,19 +572,29 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
   if (request.method === "HEAD") {
     const m = path.match(/^\/audio\/([^/]+)\/([^/]+)\/([^/]+)\/(\d+)$/);
     if (m) return handleAudioHead(env, m[1], m[2], m[3], m[4]);
-    return new Response(null, { status: 405, headers: CORS });
+    return new Response(null, { status: 405, headers: { ...CORS, "Cache-Control": CACHE_NONE } });
   }
 
   if (request.method !== "GET") {
     return json({ error: "Method not allowed" }, 405);
   }
 
-  const useCache = path !== "/api/health" && !request.headers.has("Range");
+  const useCache = path === "/" || (path.startsWith("/api/") && path !== "/api/health");
   const cache = caches.default;
-  const cacheKey = useCache ? new Request(url.toString(), { method: "GET" }) : null;
+  let cacheKey: Request | null = null;
+  if (useCache) {
+    const sorted = new URLSearchParams([...url.searchParams].sort((a, b) => a[0].localeCompare(b[0])));
+    const qs = sorted.toString();
+    cacheKey = new Request(`${url.origin}${path}${qs ? `?${qs}` : ""}`, { method: "GET" });
+  }
 
   if (cacheKey) {
-    const cached = await cache.match(cacheKey);
+    let cached: Response | undefined;
+    try {
+      cached = await cache.match(cacheKey);
+    } catch (err) {
+      console.error("Cache lookup error:", err);
+    }
     if (cached) {
       const headers = new Headers(cached.headers);
       headers.set("X-Cache", "HIT");
