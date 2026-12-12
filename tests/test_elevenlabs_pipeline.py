@@ -322,3 +322,214 @@ def test_character_alignment_to_words():
     assert words[2]["text"] == "end."
     assert words[2]["start"] == 0.7
     assert words[2]["end"] == 1.1
+
+
+def test_omitted_verse_numbers_preserved(tmp_path):
+    import sqlite3
+    from src.database import get_chapter_verses_with_nums_from_db
+    from src.forced_alignment import create_verse_timestamps
+
+    bible_db = str(tmp_path / "bsb.db")
+    conn = sqlite3.connect(bible_db)
+    conn.execute(
+        "CREATE TABLE verses (id INTEGER PRIMARY KEY, book_id TEXT, chapter_num INTEGER, verse_num INTEGER, text TEXT)"
+    )
+    # Simulate John 5 omitting verse 4 (like BSB)
+    conn.executemany(
+        "INSERT INTO verses (book_id, chapter_num, verse_num, text) VALUES (?, ?, ?, ?)",
+        [
+            ("jhn", 5, 3, "Here lay a great multitude."),
+            ("jhn", 5, 5, "One man there had been ill."),
+            ("jhn", 5, 6, "Jesus saw him lying there."),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    pairs = get_chapter_verses_with_nums_from_db(bible_db, "jhn", 5)
+    verse_nums = [vn for vn, _ in pairs]
+    verses = [txt for _, txt in pairs]
+    assert verse_nums == [3, 5, 6]
+
+    words = []
+    t = 0.0
+    for txt in verses:
+        for w in txt.split():
+            words.append({"text": w, "start": t, "end": t + 0.2})
+            t += 0.25
+
+    mapped = create_verse_timestamps(
+        {"words": words}, verses, "jhn", 5, "m4a/bsb/marcus/jhn/jhn_5.m4a", verse_nums=verse_nums
+    )
+    assert [v["verse_ref"] for v in mapped["verse_timestamps"]] == [
+        "jhn.5.3", "jhn.5.5", "jhn.5.6"
+    ]
+    assert {w["verse_ref"] for w in mapped["word_timestamps"]} == {
+        "jhn.5.3", "jhn.5.5", "jhn.5.6"
+    }
+
+
+def test_create_verse_timestamps_missing_verse_strict_and_non_strict():
+    from src.forced_alignment import create_verse_timestamps
+
+    verses = [
+        "Here lay a great multitude.",
+        "One man there had been ill.",
+    ]
+    # Alignment only contains verse 3, missing verse 5
+    words = [
+        {"text": "Here", "start": 0.0, "end": 0.2},
+        {"text": "lay", "start": 0.25, "end": 0.4},
+        {"text": "a", "start": 0.45, "end": 0.55},
+        {"text": "great", "start": 0.6, "end": 0.8},
+        {"text": "multitude.", "start": 0.85, "end": 1.1},
+    ]
+
+    with pytest.raises(RuntimeError, match="jhn.5.5"):
+        create_verse_timestamps(
+            {"words": words}, verses, "jhn", 5, "audio.m4a", verse_nums=[3, 5]
+        )
+
+    partial = create_verse_timestamps(
+        {"words": words}, verses, "jhn", 5, "audio.m4a", verse_nums=[3, 5], strict=False
+    )
+    assert partial["missing_verses"] == ["jhn.5.5"]
+    assert [v["verse_ref"] for v in partial["verse_timestamps"]] == ["jhn.5.3"]
+
+
+def test_check_chapter_completed_validates_json_and_refs(tmp_path):
+    import json
+    from src.elevenlabs_pipeline import check_chapter_completed
+
+    config = GenerationConfig(
+        bible_version="bsb",
+        voice_alias="marcus",
+        voice_id="test_voice",
+    )
+    data_dir = tmp_path / "data"
+    audio_dir = tmp_path / "audio"
+    audio_file = audio_dir / "m4a/bsb/marcus/jhn/jhn_5.m4a"
+    audio_file.parent.mkdir(parents=True, exist_ok=True)
+    audio_file.write_bytes(b"fake-m4a-bytes")
+
+    json_file = data_dir / "bsb/marcus/chapters/jhn_5.json"
+    json_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # Corrupt JSON -> False
+    json_file.write_text("{not valid json", encoding="utf-8")
+    assert check_chapter_completed(
+        config, "jhn", 5, 3, str(data_dir), str(audio_dir), expected_verse_nums=[3, 5, 6]
+    ) is False
+
+    # Wrong verse count -> False
+    json_file.write_text(json.dumps({
+        "verse_timestamps": [{"verse_ref": "jhn.5.3"}, {"verse_ref": "jhn.5.5"}]
+    }), encoding="utf-8")
+    assert check_chapter_completed(
+        config, "jhn", 5, 3, str(data_dir), str(audio_dir), expected_verse_nums=[3, 5, 6]
+    ) is False
+
+    # Same count but shifted verse_ref (old bug: jhn.5.4 instead of jhn.5.5) -> False
+    json_file.write_text(json.dumps({
+        "verse_timestamps": [
+            {"verse_ref": "jhn.5.3"},
+            {"verse_ref": "jhn.5.4"},
+            {"verse_ref": "jhn.5.5"},
+        ]
+    }), encoding="utf-8")
+    assert check_chapter_completed(
+        config, "jhn", 5, 3, str(data_dir), str(audio_dir), expected_verse_nums=[3, 5, 6]
+    ) is False
+
+    # Exact matching refs -> True
+    json_file.write_text(json.dumps({
+        "verse_timestamps": [
+            {"verse_ref": "jhn.5.3"},
+            {"verse_ref": "jhn.5.5"},
+            {"verse_ref": "jhn.5.6"},
+        ]
+    }), encoding="utf-8")
+    assert check_chapter_completed(
+        config, "jhn", 5, 3, str(data_dir), str(audio_dir), expected_verse_nums=[3, 5, 6]
+    ) is True
+
+
+def test_process_chapter_handles_missing_alignment_and_skips_completed(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from unittest.mock import MagicMock
+    from src.elevenlabs_pipeline import process_chapter
+
+    data_dir = tmp_path / "data"
+    audio_dir = tmp_path / "audio"
+    bible_db = data_dir / "bsb/bible.db"
+    bible_db.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(bible_db))
+    conn.execute(
+        "CREATE TABLE verses (id INTEGER PRIMARY KEY, book_id TEXT, chapter_num INTEGER, verse_num INTEGER, text TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO verses (book_id, chapter_num, verse_num, text) VALUES (?, ?, ?, ?)",
+        [
+            ("jhn", 5, 3, "Here lay a great multitude."),
+            ("jhn", 5, 5, "One man there had been ill."),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    config = GenerationConfig(
+        bible_version="bsb",
+        voice_alias="marcus",
+        voice_id="test_voice",
+        alignment_mode="builtin",
+        skip_existing=True,
+    )
+
+    # 1. Alignment missing verse 5 -> returns error and writes no chapter JSON
+    mock_tts_bad = MagicMock()
+
+    def fake_synth_bad(text, output_path):
+        from pathlib import Path
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_path).write_bytes(b"audio")
+        return output_path, {"words": [{"text": "Here", "start": 0.0, "end": 0.2}]}
+
+    mock_tts_bad.synthesize_with_timestamps.side_effect = fake_synth_bad
+    monkeypatch.setattr("src.elevenlabs_pipeline.build_elevenlabs_tts", lambda *a, **kw: mock_tts_bad)
+
+    res_err = process_chapter(config, "jhn", 5, str(data_dir), str(audio_dir))
+    assert res_err["status"] == "error"
+    assert "jhn.5.5" in res_err["message"]
+    chapter_json = data_dir / "bsb/marcus/chapters/jhn_5.json"
+    assert not chapter_json.exists()
+
+    # 2. Full valid alignment -> completes with exact refs and writes JSON
+    mock_tts_ok = MagicMock()
+
+    def fake_synth_ok(text, output_path):
+        from pathlib import Path
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_path).write_bytes(b"audio")
+        words = []
+        t = 0.0
+        for w in text.split():
+            words.append({"text": w, "start": t, "end": t + 0.2})
+            t += 0.25
+        return output_path, {"words": words}
+
+    mock_tts_ok.synthesize_with_timestamps.side_effect = fake_synth_ok
+    monkeypatch.setattr("src.elevenlabs_pipeline.build_elevenlabs_tts", lambda *a, **kw: mock_tts_ok)
+
+    res_ok = process_chapter(config, "jhn", 5, str(data_dir), str(audio_dir))
+    assert res_ok["status"] == "completed"
+    saved = json.loads(chapter_json.read_text(encoding="utf-8"))
+    assert [v["verse_ref"] for v in saved["verse_timestamps"]] == ["jhn.5.3", "jhn.5.5"]
+
+    # 3. Re-running with skip_existing=True skips without calling TTS again
+    res_skip = process_chapter(config, "jhn", 5, str(data_dir), str(audio_dir))
+    assert res_skip["status"] == "skipped"
+    assert mock_tts_ok.synthesize_with_timestamps.call_count == 1
+
+

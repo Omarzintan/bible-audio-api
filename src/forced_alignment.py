@@ -11,7 +11,6 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional
 
 import requests
-import urllib3
 
 from src.config import settings
 
@@ -37,8 +36,7 @@ def _direct_forced_alignment(audio_path: str, text: str) -> Dict:
         headers = {"xi-api-key": settings.elevenlabs_api_key, "Accept": "application/json"}
         files = {"file": (filename, audio_data, mime_type)}
 
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        response = requests.post(url, headers=headers, files=files, data={"text": text}, verify=False)
+        response = requests.post(url, headers=headers, files=files, data={"text": text}, timeout=120)
 
         if response.status_code == 200:
             result = response.json()
@@ -130,6 +128,8 @@ def create_verse_timestamps(
     chapter_num: int,
     relative_audio_path: str,
     start_verse: Optional[int] = None,
+    verse_nums: Optional[List[int]] = None,
+    strict: bool = True,
 ) -> Dict:
     """
     Map word-level alignment data onto verse boundaries.
@@ -141,13 +141,19 @@ def create_verse_timestamps(
         chapter_num:         e.g. 1
         relative_audio_path: Stored file path for DB (e.g. "m4a/kjv/default/john/john_1.m4a").
         start_verse:         First verse number in this batch (1-indexed). None = starts at 1.
+        verse_nums:          Explicit verse numbers parallel to `verses` (handles omitted verses).
+        strict:              If True, raise RuntimeError if any verse cannot be matched in alignment.
 
     Returns:
-        {"verse_timestamps": [...], "word_timestamps": [...], "total_verses": int, "total_words": int}
+        {"verse_timestamps": [...], "word_timestamps": [...], "total_verses": int, "total_words": int, "missing_verses": [...]}
     """
     if not alignment_data or "words" not in alignment_data:
+        if strict and verses:
+            raise RuntimeError(f"No alignment data returned for {book_id} {chapter_num}")
         print("⚠️ No alignment data — returning empty timestamps")
-        return {"verse_timestamps": [], "word_timestamps": [], "total_verses": 0, "total_words": 0}
+        return {"verse_timestamps": [], "word_timestamps": [], "total_verses": 0, "total_words": 0, "missing_verses": []}
+    if verse_nums is not None and len(verse_nums) != len(verses):
+        raise ValueError(f"verse_nums length ({len(verse_nums)}) != verses length ({len(verses)})")
 
     # Build word timeline
     word_timeline = []
@@ -163,17 +169,18 @@ def create_verse_timestamps(
     spoken_text = "".join(w["text"] for w in word_timeline)
     normalized_verses = [_normalize_text(v) for v in verses]
 
-    verse_timestamps, word_timestamps = [], []
+    verse_timestamps, word_timestamps, missing_verses = [], [], []
     search_from = 0
 
     for i, verse in enumerate(verses):
-        actual_verse_num = (start_verse + i) if start_verse else (i + 1)
+        actual_verse_num = verse_nums[i] if verse_nums is not None else ((start_verse + i) if start_verse else (i + 1))
         verse_ref = f"{book_id}.{chapter_num}.{actual_verse_num}"
         normalized_verse = normalized_verses[i]
 
         verse_start_pos = spoken_text.find(normalized_verse, search_from)
         if verse_start_pos == -1:
             print(f"⚠️ Could not find {verse_ref} in spoken text")
+            missing_verses.append(verse_ref)
             continue
 
         verse_end_pos = verse_start_pos + len(normalized_verse)
@@ -223,9 +230,15 @@ def create_verse_timestamps(
 
         print(f"📌 {verse_ref}: {verse_start_ms}ms – {verse_end_ms}ms ({len(verse_words)} words)")
 
+    if strict and missing_verses:
+        raise RuntimeError(
+            f"Alignment missing {len(missing_verses)} verse(s) for {book_id} {chapter_num}: {', '.join(missing_verses)}"
+        )
+
     return {
         "verse_timestamps": verse_timestamps,
         "word_timestamps":  word_timestamps,
         "total_verses":     len(verse_timestamps),
         "total_words":      len(word_timestamps),
+        "missing_verses":   missing_verses,
     }

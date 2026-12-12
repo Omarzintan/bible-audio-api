@@ -6,6 +6,7 @@ and timestamp persistence.
 """
 
 import io
+import json
 import logging
 import os
 import re
@@ -13,7 +14,7 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from elevenlabs import VoiceSettings
-from src.database import get_chapter_verses_from_db
+from src.database import get_chapter_verses_from_db, get_chapter_verses_with_nums_from_db
 from src.forced_alignment import _blocking_get_forced_alignment, create_verse_timestamps
 from src.pipeline_config import GenerationConfig
 from src.text_utils import BOUNDARY_END, QUOTE_START, compute_wer, normalize_text, prepare_chapter_text
@@ -88,6 +89,14 @@ def get_chapter_verses(config: GenerationConfig, book_id: str, chapter_num: int,
     return get_chapter_verses_from_db(bible_db_path, book_id, chapter_num)
 
 
+def get_chapter_verses_with_nums(
+    config: GenerationConfig, book_id: str, chapter_num: int, base_data_path: str = None
+) -> List[Tuple[int, str]]:
+    """Retrieve canonical (verse_num, text) pairs from bible.db for a given chapter."""
+    bible_db_path = config.get_bible_db_path(base_data_path)
+    return get_chapter_verses_with_nums_from_db(bible_db_path, book_id, chapter_num)
+
+
 def check_chapter_completed(
     config: GenerationConfig,
     book_id: str,
@@ -95,8 +104,10 @@ def check_chapter_completed(
     expected_verse_count: int,
     base_data_path: str = None,
     base_audio_path: str = None,
+    expected_verse_nums: Optional[List[int]] = None,
 ) -> bool:
-    """Check if chapter audio file and JSON backup both exist."""
+    """Check if chapter audio file and valid JSON backup both exist."""
+    book_id = book_id.lower()
     audio_full_path = config.get_audio_full_path(
         book_id, chapter_num, base_audio_path=base_audio_path)
     if not os.path.exists(audio_full_path) or os.path.getsize(audio_full_path) == 0:
@@ -108,7 +119,26 @@ def check_chapter_completed(
         base_dir, config.bible_version, config.voice_alias, "chapters",
         f"{book_id}_{chapter_num}.json",
     )
-    return os.path.exists(chapter_json)
+    if not os.path.exists(chapter_json):
+        return False
+
+    try:
+        with open(chapter_json, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return False
+
+    verse_timestamps = data.get("verse_timestamps") if isinstance(data, dict) else None
+    if not isinstance(verse_timestamps, list) or len(verse_timestamps) != expected_verse_count:
+        return False
+
+    if expected_verse_nums is not None:
+        expected_refs = [f"{book_id}.{chapter_num}.{vn}" for vn in expected_verse_nums]
+        actual_refs = [v.get("verse_ref") for v in verse_timestamps if isinstance(v, dict)]
+        if actual_refs != expected_refs:
+            return False
+
+    return True
 
 
 def build_elevenlabs_tts(config: GenerationConfig, api_key: Optional[str] = None) -> ElevenLabsTTS:
@@ -155,6 +185,7 @@ def align_chapter(
     book_id: str,
     chapter_num: int,
     rel_audio_path: str,
+    verse_nums: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """Obtain forced alignment from ElevenLabs and map to verse and word timestamps."""
     alignment_data = _blocking_get_forced_alignment(audio_path, full_text)
@@ -168,6 +199,7 @@ def align_chapter(
         book_id=book_id,
         chapter_num=chapter_num,
         relative_audio_path=rel_audio_path,
+        verse_nums=verse_nums,
     )
     timestamps_data["raw_alignment"] = alignment_data
     return timestamps_data
@@ -269,19 +301,29 @@ def process_chapter(
     5. DB persistence
     """
     book_id = book_id.lower()
-    verses = get_chapter_verses(
+    verse_pairs = get_chapter_verses_with_nums(
         config, book_id, chapter_num, base_data_path=base_data_path)
-    if not verses:
+    if not verse_pairs:
         return {
             "book": book_id,
             "chapter": chapter_num,
             "status": "error",
             "message": "No verses found in bible.db",
         }
+    verse_nums = [vn for vn, _ in verse_pairs]
+    verses = [txt for _, txt in verse_pairs]
 
     # 1. Skip check
     if config.skip_existing and not config.force and not config.realign_only:
-        if check_chapter_completed(config, book_id, chapter_num, len(verses), base_data_path, base_audio_path):
+        if check_chapter_completed(
+            config,
+            book_id,
+            chapter_num,
+            len(verses),
+            base_data_path,
+            base_audio_path,
+            expected_verse_nums=verse_nums,
+        ):
             return {
                 "book": book_id,
                 "chapter": chapter_num,
@@ -305,48 +347,59 @@ def process_chapter(
     # 2 & 3. Synthesis & Alignment
     tts = build_elevenlabs_tts(config, api_key=api_key)
 
-    if config.realign_only:
-        # Re-alignment only: existing audio must exist, use standalone forced alignment
-        if not os.path.exists(full_audio_path):
-            return {
-                "book": book_id,
-                "chapter": chapter_num,
-                "status": "error",
-                "message": f"Cannot realign: audio file missing at {full_audio_path}",
-            }
-        timestamps_data = align_chapter(
-            audio_path=full_audio_path,
-            full_text=full_text,
-            verses=sanitized_verses,
-            book_id=book_id,
-            chapter_num=chapter_num,
-            rel_audio_path=rel_audio_path,
-        )
-    elif config.alignment_mode == "builtin":
-        # Builtin mode: single-pass synthesis with timestamps (0 extra credits)
-        _, raw_alignment = tts.synthesize_with_timestamps(
-            text=full_text,
-            output_path=full_audio_path,
-        )
-        timestamps_data = create_verse_timestamps(
-            alignment_data=raw_alignment,
-            verses=sanitized_verses,
-            book_id=book_id,
-            chapter_num=chapter_num,
-            relative_audio_path=rel_audio_path,
-        )
-        timestamps_data["raw_alignment"] = raw_alignment
-    else:
-        # Two-pass mode: standard TTS + standalone forced alignment API
-        tts.synthesize(text=full_text, output_path=full_audio_path)
-        timestamps_data = align_chapter(
-            audio_path=full_audio_path,
-            full_text=full_text,
-            verses=sanitized_verses,
-            book_id=book_id,
-            chapter_num=chapter_num,
-            rel_audio_path=rel_audio_path,
-        )
+    try:
+        if config.realign_only:
+            # Re-alignment only: existing audio must exist, use standalone forced alignment
+            if not os.path.exists(full_audio_path):
+                return {
+                    "book": book_id,
+                    "chapter": chapter_num,
+                    "status": "error",
+                    "message": f"Cannot realign: audio file missing at {full_audio_path}",
+                }
+            timestamps_data = align_chapter(
+                audio_path=full_audio_path,
+                full_text=full_text,
+                verses=sanitized_verses,
+                book_id=book_id,
+                chapter_num=chapter_num,
+                rel_audio_path=rel_audio_path,
+                verse_nums=verse_nums,
+            )
+        elif config.alignment_mode == "builtin":
+            # Builtin mode: single-pass synthesis with timestamps (0 extra credits)
+            _, raw_alignment = tts.synthesize_with_timestamps(
+                text=full_text,
+                output_path=full_audio_path,
+            )
+            timestamps_data = create_verse_timestamps(
+                alignment_data=raw_alignment,
+                verses=sanitized_verses,
+                book_id=book_id,
+                chapter_num=chapter_num,
+                relative_audio_path=rel_audio_path,
+                verse_nums=verse_nums,
+            )
+            timestamps_data["raw_alignment"] = raw_alignment
+        else:
+            # Two-pass mode: standard TTS + standalone forced alignment API
+            tts.synthesize(text=full_text, output_path=full_audio_path)
+            timestamps_data = align_chapter(
+                audio_path=full_audio_path,
+                full_text=full_text,
+                verses=sanitized_verses,
+                book_id=book_id,
+                chapter_num=chapter_num,
+                rel_audio_path=rel_audio_path,
+                verse_nums=verse_nums,
+            )
+    except RuntimeError as e:
+        return {
+            "book": book_id,
+            "chapter": chapter_num,
+            "status": "error",
+            "message": str(e),
+        }
 
     # 4. Inline Validation
     val_report = validate_chapter_alignment(
@@ -378,7 +431,6 @@ def process_chapter(
             "total_words": val_report["total_words"],
         }
         with open(chapter_json_path, "w", encoding="utf-8") as f:
-            import json
             json.dump(backup_payload, f, indent=2)
     except Exception as e:
         logger.warning(

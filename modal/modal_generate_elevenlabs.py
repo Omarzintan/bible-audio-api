@@ -82,47 +82,12 @@ def generate_chapter_task(
     os.chdir("/app")
     sys.path.insert(0, "/app")
 
-    from src.elevenlabs_pipeline import (
-        check_chapter_completed,
-        get_chapter_verses,
-        process_chapter,
-    )
+    from src.elevenlabs_pipeline import process_chapter
     from src.pipeline_config import GenerationConfig
 
     config = GenerationConfig(**config_dict)
 
-    verses = get_chapter_verses(
-        config=config,
-        book_id=book_id,
-        chapter_num=chapter_num,
-        base_data_path=VOLUME_DATA_PATH,
-    )
-    if not verses:
-        return {
-            "book": book_id,
-            "chapter": chapter_num,
-            "status": "error",
-            "message": "No verses found in bible.db",
-        }
-
-    # Check if already completed
-    if config.skip_existing and not config.force and not config.realign_only:
-        if check_chapter_completed(
-            config=config,
-            book_id=book_id,
-            chapter_num=chapter_num,
-            expected_verse_count=len(verses),
-            base_data_path=VOLUME_DATA_PATH,
-            base_audio_path=VOLUME_AUDIO_PATH,
-        ):
-            return {
-                "book": book_id,
-                "chapter": chapter_num,
-                "status": "skipped",
-                "message": "Already generated",
-            }
-
-    # Execute chapter processing (synthesis + alignment + inline validation + DB persistence + JSON backup)
+    # Execute chapter processing (skip check + synthesis + alignment + inline validation + JSON backup)
     result = process_chapter(
         config=config,
         book_id=book_id,
@@ -130,6 +95,9 @@ def generate_chapter_task(
         base_data_path=VOLUME_DATA_PATH,
         base_audio_path=VOLUME_AUDIO_PATH,
     )
+
+    if result.get("status") == "skipped":
+        return result
 
     # Commit volume changes
     audio_volume.commit()
@@ -334,6 +302,11 @@ def main(
             sys.exit(1)
 
     # 4. Fan out tasks
+    if gen_config.concurrency_limit and gen_config.concurrency_limit > 0:
+        generate_chapter_task.update_autoscaler(
+            max_containers=gen_config.concurrency_limit
+        )
+
     print(f"🚀 Fanning out {len(tasks)} chapters on Modal...")
     completed = []
     skipped = []

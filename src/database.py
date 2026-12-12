@@ -6,7 +6,7 @@ import enum
 import uuid
 import os
 import sqlite3
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 Base = declarative_base()
 
@@ -126,8 +126,10 @@ def get_verse_with_words(session, verse_ref: str):
     return verse
 
 
-def get_chapter_verses_from_db(bible_db_path: str, book_id: str, chapter_num: int) -> List[str]:
-    """Retrieve canonical verse texts from bible.db for a given chapter."""
+def get_chapter_verses_with_nums_from_db(
+    bible_db_path: str, book_id: str, chapter_num: int
+) -> List[Tuple[int, str]]:
+    """Retrieve canonical (verse_num, text) pairs from bible.db for a given chapter."""
     if not os.path.exists(bible_db_path):
         raise FileNotFoundError(f"Bible database not found at {bible_db_path}")
 
@@ -135,13 +137,17 @@ def get_chapter_verses_from_db(bible_db_path: str, book_id: str, chapter_num: in
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT text FROM verses WHERE book_id=? AND chapter_num=? ORDER BY verse_num ASC",
+            "SELECT verse_num, text FROM verses WHERE book_id=? AND chapter_num=? ORDER BY verse_num ASC",
             (book_id.lower(), chapter_num),
         )
-        rows = cursor.fetchall()
-        return [r[0] for r in rows]
+        return [(int(r[0]), r[1]) for r in cursor.fetchall()]
     finally:
         conn.close()
+
+
+def get_chapter_verses_from_db(bible_db_path: str, book_id: str, chapter_num: int) -> List[str]:
+    """Retrieve canonical verse texts from bible.db for a given chapter."""
+    return [text for _, text in get_chapter_verses_with_nums_from_db(bible_db_path, book_id, chapter_num)]
 
 
 def save_chapter_timestamps(
