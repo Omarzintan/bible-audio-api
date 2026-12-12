@@ -9,7 +9,7 @@ A pipeline for generating complete Bible narrations with millisecond-precise ver
 ```
 ElevenLabs TTS (convert_with_timestamps)
         ↓
-Modal CPU Containers (25 concurrent)
+Modal CPU Containers (concurrency configurable per run)
         ↓
 Cloudflare R2 (audio/m4a files)
         ↓
@@ -126,6 +126,7 @@ conda run -n bible-audio-api modal run modal/modal_import_d1.py \
 |---|---|---|---|
 | `configs/kjv_marcus.json` | KJV | Marcus | ✅ Live |
 | `configs/web_marcus.json` | WEB | Marcus | ✅ Live |
+| `configs/bsb_marcus.json` | BSB | Marcus | ✅ Live |
 
 Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 
@@ -150,6 +151,7 @@ Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 4. **Run a pilot** (5 representative chapters) before the full run. The pilot will surface two translation-specific issues if they exist:
    - **Book ID mismatch** — a "no verses found" error means the new `bible.db` uses different book IDs than expected. Fix by adding the translation's ID map to `BOOK_IDS` in `src/books.py`.
    - **Text quirks** — flagged chapters with suspicious gaps usually indicate unusual punctuation (e.g. KJV uses `¶` and `:` as paragraph/sentence separators). Fix by updating `sanitize_verse_text` or `BOUNDARY_END` in `src/text_utils.py`.
+   - Translations that omit traditional verses (e.g. BSB omits `jhn.5.4`) are handled automatically — timestamp refs always use the real `verse_num` values from `bible.db`.
 
    Once all pilot chapters pass with WER `0.000`, follow the full [generation playbook](./docs/generation_playbook.md).
 
@@ -164,6 +166,7 @@ Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 | `modal/modal_import_text_d1.py` | Import Bible text, segments, and footnotes into D1 |
 | `modal/modal_import_journeys.py` | Import reading journey data into D1 |
 | `modal/modal_upload_data.py` | Upload local Bible DB files to Modal volume |
+| `modal/modal_reupload_audio.py` | Re-upload specific chapters from Modal volume to R2 |
 | `modal/modal_clear_audio.py` | Delete audio files from Modal volume |
 
 ---

@@ -11,14 +11,14 @@ Each full Bible generation produces:
 - Verse- and word-level timestamps stored in a local SQLite DB (synced to Cloudflare D1)
 - A live REST API endpoint for audio streaming and timestamp queries
 
-**Approximate cost**: ~3.2M characters per Bible (~$0.165 per 1,000 chars on Scale tier)  
+**Approximate cost**: ~3.8M characters per Bible  
 **Approximate wall-clock time**: ~15–20 minutes at 25 concurrent containers (ElevenLabs Business/Scale)
 
 ---
 
 ## Prerequisites
 
-- ElevenLabs account on **Scale** (15 concurrent) or **Business** (25 concurrent) tier
+- ElevenLabs account with a paid tier (check your plan's concurrent-request limit, e.g. 15 for `eleven_multilingual_v2` on Scale/Business)
 - Modal account with two volumes: `bible-data` and `bible-audio`
 - Cloudflare R2 bucket (`bible-audio`) and Worker deployed (`bible-audio-worker`)
 - `bible-audio-api` conda environment
@@ -185,13 +185,13 @@ Both should return HTTP 200 with valid data.
 
 | Field | Description |
 |---|---|
-| `bible_version` | `"kjv"` or `"web"` — determines which bible.db to read and where audio is stored |
+| `bible_version` | `"kjv"`, `"web"`, or `"bsb"` — determines which bible.db to read and where audio is stored |
 | `voice_alias` | Output namespace and storage path (e.g. `"marcus"`) |
 | `voice_id` | ElevenLabs voice ID |
 | `model_id` | ElevenLabs model (use `"eleven_multilingual_v2"`) |
 | `voice_settings.stability` | `0.5` recommended — balances expressiveness and consistency |
 | `voice_settings.similarity_boost` | `0.60` preferred — sounds natural without over-processing |
-| `concurrency_limit` | Match to your ElevenLabs tier: Scale=15, Business=25 |
+| `concurrency_limit` | Caps Modal containers via `update_autoscaler` — match to your ElevenLabs plan's concurrent-request limit (e.g. 15); `--concurrency-limit` overrides at runtime |
 | `skip_existing` | `true` — makes runs restartable without re-spending credits |
 | `upload_to_r2` | `true` — uploads each chapter to R2 as it completes |
 | `alignment_mode` | `"builtin"` (default) — timestamps included in synthesis at no extra cost |
@@ -212,6 +212,9 @@ KJV uses `:` as a full sentence boundary (e.g. `"In the beginning God created th
 
 **KJV book IDs**  
 The KJV `bible.db` uses WEB-style short book IDs (`psa`, `exo`, `1pe`, etc.), not traditional long-form aliases. `src/books.py` maps these correctly.
+
+**Translations that omit traditional verses (BSB)**  
+BSB omits 16 traditional verses across 15 chapters (e.g. `jhn.5.4`, `mrk.9.44`, `act.8.37`). Timestamp refs always use the real `verse_num` values from `bible.db`, so references like `jhn.5.5` are not shifted. `check_chapter_completed` also validates the JSON backup's `verse_ref` list against the database, so any stale/pre-fix chapter backups are regenerated rather than silently skipped.
 
 ---
 

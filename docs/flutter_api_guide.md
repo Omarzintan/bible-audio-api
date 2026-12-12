@@ -229,6 +229,7 @@ GET /api/journeys/psalms/day/1
 |---------|-------|------------------------|-------|
 | `kjv`   | `default` | `john` | KJV book abbreviations |
 | `web`   | `marcus`  | `jhn`  | USFM/WEB abbreviations |
+| `bsb`   | `marcus`  | `jhn`  | USFM abbreviations; omits 16 traditional verses (e.g. no `jhn.5.4`), so verse lists may have gaps |
 
 > The `voice` query param defaults to `marcus` if omitted. Always pass `voice=default` explicitly for KJV.
 
