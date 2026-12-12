@@ -615,6 +615,45 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 async function routeGet(request: Request, env: Env, url: URL, path: string): Promise<Response> {
 
   if (path === "/") return handleRoot();
+  if (path === "/robots.txt") {
+    const body = [
+      "# Disallow crawling audio files across all bots",
+      "User-agent: *",
+      "Disallow: /audio/",
+      "",
+      "# Disallow AI model training crawlers across the entire API",
+      "User-agent: GPTBot",
+      "Disallow: /",
+      "",
+      "User-agent: ClaudeBot",
+      "Disallow: /",
+      "",
+      "User-agent: CCBot",
+      "Disallow: /",
+      "",
+      "User-agent: Bytespider",
+      "Disallow: /",
+      "",
+      "User-agent: Google-Extended",
+      "Disallow: /",
+      "",
+      "User-agent: Applebot-Extended",
+      "Disallow: /",
+      "",
+      "User-agent: Meta-ExternalAgent",
+      "Disallow: /",
+      "",
+      "User-agent: Amazonbot",
+      "Disallow: /",
+      "",
+    ].join("\n");
+    return new Response(body, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "public, max-age=86400",
+      },
+    });
+  }
   if (path === "/api/health") return handleHealth(env);
 
   // GET /api/journeys
