@@ -14,8 +14,8 @@ const DEFAULT_VOICE = "marcus";
 const CORS: HeadersInit = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Range",
-  "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length",
+  "Access-Control-Allow-Headers": "Content-Type, Range, If-None-Match",
+  "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, ETag",
 };
 
 const CACHE_DATA = "public, max-age=86400";
@@ -60,6 +60,7 @@ function handleRoot(): Response {
     storage: "Cloudflare R2 + D1",
     endpoints: [
       "GET /api/health",
+      "GET /api/catalog",
       "GET /api/verses/:version/:book/:chapter/:verse_range/audio[?voice=]",
       "GET /api/chapters[?version=&voice=]",
       "GET /api/chapters/:version/:book/:chapter/audio[?voice=]",
@@ -83,6 +84,199 @@ async function handleHealth(env: Env): Promise<Response> {
   } catch (err) {
     return json({ status: "error", message: String(err) }, 500);
   }
+}
+
+interface CatalogVersion {
+  id: string;
+  short_label: string;
+  full_name: string;
+  language: string;
+  license: string;
+  is_default: boolean;
+  voices: string[];
+}
+
+interface CatalogVoice {
+  id: string;
+  name: string;
+  description: string;
+  language: string;
+  is_ai: boolean;
+  is_default: boolean;
+}
+
+interface CatalogPayload {
+  versions: CatalogVersion[];
+  voices: CatalogVoice[];
+}
+
+const DEFAULT_CATALOG: CatalogPayload = {
+  versions: [
+    {
+      id: "web",
+      short_label: "WEB",
+      full_name: "World English Bible",
+      language: "en",
+      license: "Public Domain",
+      is_default: true,
+      voices: ["marcus"],
+    },
+    {
+      id: "bsb",
+      short_label: "BSB",
+      full_name: "Berean Standard Bible",
+      language: "en",
+      license: "CC0 / Public Domain",
+      is_default: false,
+      voices: ["marcus"],
+    },
+    {
+      id: "kjv",
+      short_label: "KJV",
+      full_name: "King James Version",
+      language: "en",
+      license: "Public Domain",
+      is_default: false,
+      voices: ["marcus"],
+    },
+  ],
+  voices: [
+    {
+      id: "marcus",
+      name: "Marcus",
+      description: "Warm, classic audiobook narration",
+      language: "en",
+      is_ai: true,
+      is_default: true,
+    },
+  ],
+};
+
+async function computeEtag(body: string): Promise<string> {
+  const bytes = new TextEncoder().encode(body);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest).slice(0, 8))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `"${hex}"`;
+}
+
+function etagMatches(ifNoneMatch: string | null, etag: string | null): boolean {
+  if (!ifNoneMatch || !etag) return false;
+  const clean = (tag: string) => tag.trim().replace(/^W\//, "");
+  const target = clean(etag);
+  return ifNoneMatch.split(",").some((part) => {
+    const token = clean(part);
+    return token === "*" || token === target;
+  });
+}
+
+async function loadCatalogFromDb(env: Env): Promise<CatalogPayload> {
+  try {
+    const [versionRows, voiceRows, linkRows] = await Promise.all([
+      env.DB
+        .prepare(
+          `SELECT id, short_label, full_name, language, license, is_default
+           FROM versions
+           WHERE enabled = 1
+           ORDER BY sort_order, id`,
+        )
+        .all<{
+          id: string;
+          short_label: string;
+          full_name: string;
+          language: string;
+          license: string;
+          is_default: number;
+        }>(),
+      env.DB
+        .prepare(
+          `SELECT id, name, description, language, is_ai, is_default
+           FROM voices
+           WHERE enabled = 1
+           ORDER BY sort_order, id`,
+        )
+        .all<{
+          id: string;
+          name: string;
+          description: string;
+          language: string;
+          is_ai: number;
+          is_default: number;
+        }>(),
+      env.DB
+        .prepare(
+          `SELECT vv.version_id, vv.voice_id
+           FROM version_voices vv
+           JOIN voices v ON v.id = vv.voice_id
+           WHERE vv.enabled = 1 AND v.enabled = 1
+           ORDER BY vv.sort_order, vv.voice_id`,
+        )
+        .all<{ version_id: string; voice_id: string }>(),
+    ]);
+
+    if (!versionRows.results.length) {
+      return DEFAULT_CATALOG;
+    }
+
+    const voicesByVersion = new Map<string, string[]>();
+    for (const link of linkRows.results) {
+      const list = voicesByVersion.get(link.version_id) ?? [];
+      list.push(link.voice_id);
+      voicesByVersion.set(link.version_id, list);
+    }
+
+    return {
+      versions: versionRows.results.map((row) => ({
+        id: row.id,
+        short_label: row.short_label,
+        full_name: row.full_name,
+        language: row.language,
+        license: row.license,
+        is_default: row.is_default === 1,
+        voices: voicesByVersion.get(row.id) ?? [DEFAULT_VOICE],
+      })),
+      voices: voiceRows.results.map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        language: row.language,
+        is_ai: row.is_ai === 1,
+        is_default: row.is_default === 1,
+      })),
+    };
+  } catch (err) {
+    // Gracefully fall back if catalog tables have not been migrated yet
+    console.warn("Catalog D1 lookup fell back to defaults:", err);
+    return DEFAULT_CATALOG;
+  }
+}
+
+async function handleCatalog(request: Request, env: Env): Promise<Response> {
+  const payload = await loadCatalogFromDb(env);
+  const body = JSON.stringify(payload, null, 2);
+  const etag = await computeEtag(body);
+
+  if (etagMatches(request.headers.get("If-None-Match"), etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": CACHE_SHORT,
+        ...CORS,
+      },
+    });
+  }
+
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": CACHE_SHORT,
+      ETag: etag,
+      ...CORS,
+    },
+  });
 }
 
 async function handleVerseAudio(
@@ -596,6 +790,18 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       console.error("Cache lookup error:", err);
     }
     if (cached) {
+      const cachedEtag = cached.headers.get("ETag");
+      if (etagMatches(request.headers.get("If-None-Match"), cachedEtag)) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: cachedEtag!,
+            "Cache-Control": cached.headers.get("Cache-Control") ?? CACHE_SHORT,
+            "X-Cache": "HIT",
+            ...CORS,
+          },
+        });
+      }
       const headers = new Headers(cached.headers);
       headers.set("X-Cache", "HIT");
       return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
@@ -655,6 +861,7 @@ async function routeGet(request: Request, env: Env, url: URL, path: string): Pro
     });
   }
   if (path === "/api/health") return handleHealth(env);
+  if (path === "/api/catalog") return handleCatalog(request, env);
 
   // GET /api/journeys
   if (path === "/api/journeys") return handleListJourneys(env);
