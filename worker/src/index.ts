@@ -93,6 +93,7 @@ interface CatalogVersion {
   language: string;
   license: string;
   is_default: boolean;
+  default_voice: string;
   voices: string[];
 }
 
@@ -119,6 +120,7 @@ const DEFAULT_CATALOG: CatalogPayload = {
       language: "en",
       license: "Public Domain",
       is_default: true,
+      default_voice: "marcus",
       voices: ["marcus"],
     },
     {
@@ -128,6 +130,7 @@ const DEFAULT_CATALOG: CatalogPayload = {
       language: "en",
       license: "CC0 / Public Domain",
       is_default: false,
+      default_voice: "marcus",
       voices: ["marcus"],
     },
     {
@@ -137,6 +140,7 @@ const DEFAULT_CATALOG: CatalogPayload = {
       language: "en",
       license: "Public Domain",
       is_default: false,
+      default_voice: "marcus",
       voices: ["marcus"],
     },
   ],
@@ -206,13 +210,13 @@ async function loadCatalogFromDb(env: Env): Promise<CatalogPayload> {
         }>(),
       env.DB
         .prepare(
-          `SELECT vv.version_id, vv.voice_id
+          `SELECT vv.version_id, vv.voice_id, vv.is_default
            FROM version_voices vv
            JOIN voices v ON v.id = vv.voice_id
            WHERE vv.enabled = 1 AND v.enabled = 1
            ORDER BY vv.sort_order, vv.voice_id`,
         )
-        .all<{ version_id: string; voice_id: string }>(),
+        .all<{ version_id: string; voice_id: string; is_default: number }>(),
     ]);
 
     if (!versionRows.results.length) {
@@ -220,22 +224,30 @@ async function loadCatalogFromDb(env: Env): Promise<CatalogPayload> {
     }
 
     const voicesByVersion = new Map<string, string[]>();
+    const defaultVoiceByVersion = new Map<string, string>();
     for (const link of linkRows.results) {
       const list = voicesByVersion.get(link.version_id) ?? [];
       list.push(link.voice_id);
       voicesByVersion.set(link.version_id, list);
+      if (link.is_default === 1 && !defaultVoiceByVersion.has(link.version_id)) {
+        defaultVoiceByVersion.set(link.version_id, link.voice_id);
+      }
     }
 
     return {
-      versions: versionRows.results.map((row) => ({
-        id: row.id,
-        short_label: row.short_label,
-        full_name: row.full_name,
-        language: row.language,
-        license: row.license,
-        is_default: row.is_default === 1,
-        voices: voicesByVersion.get(row.id) ?? [DEFAULT_VOICE],
-      })),
+      versions: versionRows.results.map((row) => {
+        const voices = voicesByVersion.get(row.id) ?? [DEFAULT_VOICE];
+        return {
+          id: row.id,
+          short_label: row.short_label,
+          full_name: row.full_name,
+          language: row.language,
+          license: row.license,
+          is_default: row.is_default === 1,
+          default_voice: defaultVoiceByVersion.get(row.id) ?? voices[0] ?? DEFAULT_VOICE,
+          voices,
+        };
+      }),
       voices: voiceRows.results.map((row) => ({
         id: row.id,
         name: row.name,

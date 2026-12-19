@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS voices (
 CREATE TABLE IF NOT EXISTS version_voices (
   version_id TEXT NOT NULL,
   voice_id TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (version_id, voice_id),
@@ -42,7 +43,7 @@ INSERT OR IGNORE INTO versions (id, short_label, full_name, language, license, i
 INSERT OR IGNORE INTO voices (id, name, description, language, is_ai, is_default, enabled, sort_order) VALUES
   ('marcus', 'Marcus', 'Warm, classic audiobook narration', 'en', 1, 1, 1, 1);
 
-INSERT OR IGNORE INTO version_voices (version_id, voice_id, enabled, sort_order) VALUES
-  ('web', 'marcus', 1, 1),
-  ('bsb', 'marcus', 1, 1),
-  ('kjv', 'marcus', 1, 1);
+INSERT OR IGNORE INTO version_voices (version_id, voice_id, is_default, enabled, sort_order) VALUES
+  ('web', 'marcus', 1, 1, 1),
+  ('bsb', 'marcus', 1, 1, 1),
+  ('kjv', 'marcus', 1, 1, 1);
