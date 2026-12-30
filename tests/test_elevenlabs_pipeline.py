@@ -533,3 +533,134 @@ def test_process_chapter_handles_missing_alignment_and_skips_completed(tmp_path,
     assert mock_tts_ok.synthesize_with_timestamps.call_count == 1
 
 
+def test_realign_only_resumable_no_voice_id_and_loss_qa(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from src.elevenlabs_pipeline import process_chapter
+
+    data_dir = tmp_path / "data"
+    audio_dir = tmp_path / "audio"
+    bible_db = data_dir / "bsb/bible.db"
+    bible_db.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(bible_db))
+    conn.execute(
+        "CREATE TABLE verses (id INTEGER PRIMARY KEY, book_id TEXT, chapter_num INTEGER, verse_num INTEGER, text TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO verses (book_id, chapter_num, verse_num, text) VALUES (?, ?, ?, ?)",
+        [
+            ("psa", 23, 1, "The LORD is my shepherd;"),
+            ("psa", 23, 2, "He makes me lie down."),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    # Pre-stage existing audio file (e.g. from modal_ingest_audio.py)
+    audio_file = audio_dir / "m4a/bsb/souer/psa/psa_23.m4a"
+    audio_file.parent.mkdir(parents=True, exist_ok=True)
+    audio_file.write_bytes(b"fake m4a")
+
+    config = GenerationConfig(
+        bible_version="bsb",
+        voice_alias="souer",
+        realign_only=True,
+        include_announcement=False,
+        skip_existing=True,
+        max_word_loss=2.5,
+    )
+    assert config.voice_id is None
+
+    calls = []
+
+    def fake_align(audio_path, text, api_key=None):
+        calls.append(text)
+        words = []
+        t = 5.0
+        for idx, w in enumerate(text.split()):
+            # Simulate one high-loss word on the first run
+            loss = 3.2 if (len(calls) == 1 and idx == 1) else 0.45
+            words.append({"text": w, "start": t, "end": t + 0.25, "loss": loss})
+            t += 0.3
+        return {"words": words, "loss": 0.6}
+
+    monkeypatch.setattr("src.elevenlabs_pipeline._blocking_get_forced_alignment", fake_align)
+
+    # First run: no announcement prepended, flags high-loss word, writes chapter JSON
+    res1 = process_chapter(config, "psa", 23, str(data_dir), str(audio_dir))
+    assert len(calls) == 1
+    assert not calls[0].startswith("Psalm")
+    assert res1["status"] == "flagged"
+    assert any("psa.23.1:'LORD'" in f for f in res1["flags"])
+    assert res1["alignment_loss"]["high_loss_count"] == 1
+
+    chapter_json = data_dir / "bsb/souer/chapters/psa_23.json"
+    saved = json.loads(chapter_json.read_text(encoding="utf-8"))
+    assert saved["alignment_loss"]["max"] == 3.2
+
+    # Second run with skip_existing=True skips without calling aligner again
+    res2 = process_chapter(config, "psa", 23, str(data_dir), str(audio_dir))
+    assert res2["status"] == "skipped"
+    assert len(calls) == 1
+
+    # Third run with force=True re-aligns and passes with low loss
+    forced_config = config.model_copy(update={"force": True})
+    res3 = process_chapter(forced_config, "psa", 23, str(data_dir), str(audio_dir))
+    assert res3["status"] == "completed"
+    assert res3["alignment_loss"]["high_loss_count"] == 0
+    assert len(calls) == 2
+
+
+def test_direct_forced_alignment_retries_on_429(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    from src.forced_alignment import _direct_forced_alignment
+
+    audio_file = tmp_path / "test.m4a"
+    audio_file.write_bytes(b"audio-bytes")
+
+    resp_429 = MagicMock(status_code=429, headers={"Retry-After": "0"}, text="rate limited")
+    resp_200 = MagicMock(status_code=200, headers={})
+    resp_200.json.return_value = {"words": [{"text": "In", "start": 0.1, "end": 0.2, "loss": 0.3}], "loss": 0.3}
+
+    attempts = []
+
+    def fake_post(url, headers, files, data, timeout):
+        attempts.append(timeout)
+        return resp_429 if len(attempts) == 1 else resp_200
+
+    monkeypatch.setattr("src.forced_alignment.requests.post", fake_post)
+    monkeypatch.setattr("src.forced_alignment.time.sleep", lambda _: None)
+
+    result = _direct_forced_alignment(str(audio_file), "In", api_key="test-key")
+    assert len(attempts) == 2
+    assert attempts[0] == 240
+    assert len(result["words"]) == 1
+
+
+def test_parse_directory_listing_openbible_variants():
+    from src.audio_ingest import parse_directory_listing
+
+    html_listing = """
+    <html><body>
+      <a href="../">Parent Directory</a>
+      <a href="BSB_00_Souer_OT.zip">BSB_00_Souer_OT.zip</a>
+      <a href="BSB_00_Chapters_Hays.zip">BSB_00_Chapters_Hays.zip</a>
+      <a href="/audio/souer/BSB_43_Jhn_005_H.mp3">BSB_43_Jhn_005_H.mp3</a>
+      <a href="BSB_01_Gen_001.mp3">BSB_01_Gen_001.mp3</a>
+      <a href="BSB_19_Psa_119_G.mp3">BSB_19_Psa_119_G.mp3</a>
+      <a href="KJV_66_Rev_022.mp3">KJV_66_Rev_022.mp3</a>
+    </body></html>
+    """
+    items = parse_directory_listing(html_listing, "https://openbible.com/audio/souer", version="bsb")
+    assert [(i.book_id, i.chapter) for i in items] == [
+        ("gen", 1),
+        ("psa", 119),
+        ("jhn", 5),
+        ("rev", 22),
+    ]
+    assert items[0].url == "https://openbible.com/audio/souer/BSB_01_Gen_001.mp3"
+    assert items[2].url == "https://openbible.com/audio/souer/BSB_43_Jhn_005_H.mp3"
+
+
+

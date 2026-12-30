@@ -25,7 +25,7 @@ class GenerationConfig(BaseModel):
 
     # Voice & Identity
     voice_alias: str = "marcus"
-    voice_id: str
+    voice_id: Optional[str] = None
     model_id: str = "eleven_multilingual_v2"
     voice_settings: ElevenLabsVoiceSettings = Field(
         default_factory=ElevenLabsVoiceSettings)
@@ -35,15 +35,21 @@ class GenerationConfig(BaseModel):
     skip_existing: bool = True
     force: bool = False
     realign_only: bool = False
+    include_announcement: bool = True
     # "builtin" (free, via convert_with_timestamps) or "forced"
     alignment_mode: str = "builtin"
     upload_to_r2: bool = False
     min_quota_characters: Optional[int] = None
 
+    # External Audio Ingestion (for realign_only / human recordings)
+    audio_source_url: Optional[str] = None
+    audio_bitrate: str = "96k"
+
     # Validation Thresholds
     wer_threshold: float = 0.02
     max_gap_ms: int = 600
     min_word_dur_ms: int = 20
+    max_word_loss: Optional[float] = 2.5
 
     @classmethod
     def load_from_file(cls, config_path: str, overrides: Optional[Dict[str, Any]] = None) -> "GenerationConfig":

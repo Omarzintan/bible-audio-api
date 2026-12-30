@@ -7,6 +7,7 @@ via the ElevenLabs forced alignment API, then maps them to verse boundaries.
 
 import asyncio
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional
 
@@ -19,48 +20,91 @@ from src.config import settings
 # ElevenLabs forced alignment API
 # ---------------------------------------------------------------------------
 
-def _direct_forced_alignment(audio_path: str, text: str) -> Dict:
-    """Call ElevenLabs forced alignment via raw requests (fallback path)."""
-    try:
-        with open(audio_path, "rb") as f:
-            audio_data = f.read()
+RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
-        if audio_path.endswith(".m4a"):
-            mime_type, filename = "audio/mp4", "audio.m4a"
-        elif audio_path.endswith(".wav"):
-            mime_type, filename = "audio/wav", "audio.wav"
-        else:
-            mime_type, filename = "audio/mpeg", "audio.mp3"
 
-        url = "https://api.elevenlabs.io/v1/forced-alignment"
-        headers = {"xi-api-key": settings.elevenlabs_api_key, "Accept": "application/json"}
-        files = {"file": (filename, audio_data, mime_type)}
+def _direct_forced_alignment(
+    audio_path: str,
+    text: str,
+    api_key: Optional[str] = None,
+    max_retries: int = 4,
+    timeout: int = 240,
+) -> Dict:
+    """Call ElevenLabs forced alignment via raw requests with retry/backoff."""
+    key = api_key or settings.elevenlabs_api_key
+    if audio_path.endswith(".m4a"):
+        mime_type, filename = "audio/mp4", "audio.m4a"
+    elif audio_path.endswith(".wav"):
+        mime_type, filename = "audio/wav", "audio.wav"
+    else:
+        mime_type, filename = "audio/mpeg", "audio.mp3"
 
-        response = requests.post(url, headers=headers, files=files, data={"text": text}, timeout=120)
+    url = "https://api.elevenlabs.io/v1/forced-alignment"
+    headers = {"xi-api-key": key, "Accept": "application/json"}
 
-        if response.status_code == 200:
-            result = response.json()
-            if "words" in result:
-                print(f"📊 Found {len(result['words'])} word alignments")
-                return result
-            print("⚠️ No word alignments found in response")
+    with open(audio_path, "rb") as f:
+        audio_data = f.read()
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            files = {"file": (filename, audio_data, mime_type)}
+            response = requests.post(
+                url, headers=headers, files=files, data={"text": text}, timeout=timeout
+            )
+
+            if response.status_code == 200:
+                result = response.json()
+                if "words" in result:
+                    print(f"📊 Found {len(result['words'])} word alignments")
+                    return result
+                print("⚠️ No word alignments found in response")
+                return {}
+
+            if response.status_code in RETRYABLE_STATUS_CODES and attempt < max_retries:
+                retry_after = response.headers.get("Retry-After")
+                delay = (
+                    min(float(retry_after), 60.0)
+                    if retry_after and retry_after.replace(".", "", 1).isdigit()
+                    else (2 ** attempt)
+                )
+                print(
+                    f"⚠️ Forced alignment HTTP {response.status_code} (attempt {attempt}/{max_retries}); retrying in {delay:.1f}s..."
+                )
+                time.sleep(delay)
+                continue
+
+            print(f"❌ Forced alignment error {response.status_code}: {response.text}")
             return {}
 
-        print(f"❌ Forced alignment error {response.status_code}: {response.text}")
-        return {}
+        except requests.exceptions.RequestException as e:
+            if attempt < max_retries:
+                delay = 2 ** attempt
+                print(
+                    f"⚠️ Forced alignment request error (attempt {attempt}/{max_retries}): {e}; retrying in {delay:.1f}s..."
+                )
+                time.sleep(delay)
+                continue
+            print(f"❌ Error during forced alignment after {max_retries} attempts: {e}")
+            return {}
+        except Exception as e:
+            print(f"❌ Error during forced alignment: {e}")
+            return {}
 
-    except Exception as e:
-        print(f"❌ Error during forced alignment: {e}")
-        return {}
+    return {}
 
 
-def _blocking_get_forced_alignment(audio_path: str, text: str) -> Dict:
-    """Get forced alignment via ElevenLabs Python client, with direct API fallback."""
+def _blocking_get_forced_alignment(
+    audio_path: str,
+    text: str,
+    api_key: Optional[str] = None,
+) -> Dict:
+    """Get forced alignment via ElevenLabs Python client, with retrying direct API fallback."""
     from elevenlabs.client import ElevenLabs
 
+    key = api_key or settings.elevenlabs_api_key
     print("🎯 Getting forced alignment from ElevenLabs...")
     try:
-        client = ElevenLabs(api_key=settings.elevenlabs_api_key)
+        client = ElevenLabs(api_key=key)
         with open(audio_path, "rb") as audio_file:
             result = client.forced_alignment.create(file=audio_file, text=text)
 
@@ -77,24 +121,27 @@ def _blocking_get_forced_alignment(audio_path: str, text: str) -> Dict:
                 for word in result.words
             ]
             print(f"📊 Found {len(word_list)} word alignments")
-            return {"words": word_list}
+            payload: Dict = {"words": word_list}
+            if hasattr(result, "loss") and result.loss is not None:
+                payload["loss"] = result.loss
+            return payload
 
         print("⚠️ No words found in alignment result")
         return {}
 
     except Exception as e:
         print(f"❌ ElevenLabs client alignment failed: {e} — falling back to direct API")
-        return _direct_forced_alignment(audio_path, text)
+        return _direct_forced_alignment(audio_path, text, api_key=key)
     finally:
         print(f"🔚 Forced alignment completed for {audio_path}")
 
 
-async def get_forced_alignment(audio_path: str, text: str) -> Dict:
+async def get_forced_alignment(audio_path: str, text: str, api_key: Optional[str] = None) -> Dict:
     """Async wrapper: run forced alignment in a thread pool."""
     loop = asyncio.get_event_loop()
     with ThreadPoolExecutor(max_workers=1) as executor:
         return await loop.run_in_executor(
-            executor, _blocking_get_forced_alignment, audio_path, text
+            executor, _blocking_get_forced_alignment, audio_path, text, api_key
         )
 
 
@@ -160,16 +207,19 @@ def create_verse_timestamps(
     for word in alignment_data["words"]:
         text = word.get("text", "")
         if text.strip():
-            word_timeline.append({
+            entry = {
                 "text":     text,
                 "start_ms": int(word.get("start", 0) * 1000),
                 "end_ms":   int(word.get("end",   0) * 1000),
-            })
+            }
+            if "loss" in word and word["loss"] is not None:
+                entry["loss"] = float(word["loss"])
+            word_timeline.append(entry)
 
     spoken_text = "".join(w["text"] for w in word_timeline)
     normalized_verses = [_normalize_text(v) for v in verses]
 
-    verse_timestamps, word_timestamps, missing_verses = [], [], []
+    verse_timestamps, word_timestamps, missing_verses, word_losses = [], [], [], []
     search_from = 0
 
     for i, verse in enumerate(verses):
@@ -195,6 +245,8 @@ def create_verse_timestamps(
 
             if char_count >= verse_start_pos and char_count < verse_end_pos:
                 verse_words.append({"word": word["text"], "start_ms": word["start_ms"], "end_ms": word["end_ms"], "word_index": j})
+                if "loss" in word:
+                    word_losses.append((verse_ref, word["text"], word["loss"], word["start_ms"]))
 
             if verse_start_ms is None and verse_start_pos < word_end_pos:
                 verse_start_ms = word["start_ms"]
@@ -235,10 +287,22 @@ def create_verse_timestamps(
             f"Alignment missing {len(missing_verses)} verse(s) for {book_id} {chapter_num}: {', '.join(missing_verses)}"
         )
 
-    return {
+    result = {
         "verse_timestamps": verse_timestamps,
         "word_timestamps":  word_timestamps,
         "total_verses":     len(verse_timestamps),
         "total_words":      len(word_timestamps),
         "missing_verses":   missing_verses,
     }
+    if word_losses:
+        loss_vals = [lv for _, _, lv, _ in word_losses]
+        result["alignment_loss"] = {
+            "overall": float(alignment_data["loss"]) if alignment_data.get("loss") is not None else None,
+            "avg": round(sum(loss_vals) / len(loss_vals), 4),
+            "max": round(max(loss_vals), 4),
+            "words": [
+                {"verse_ref": vr, "word": w, "loss": round(lv, 4), "start_ms": sm}
+                for vr, w, lv, sm in word_losses
+            ],
+        }
+    return result

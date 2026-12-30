@@ -143,6 +143,8 @@ def check_chapter_completed(
 
 def build_elevenlabs_tts(config: GenerationConfig, api_key: Optional[str] = None) -> ElevenLabsTTS:
     """Instantiate ElevenLabsTTS with voice settings derived from config."""
+    if not config.voice_id:
+        raise ValueError("GenerationConfig.voice_id is required for TTS synthesis")
     v_kwargs: Dict[str, Any] = {}
     if config.voice_settings:
         if config.voice_settings.stability is not None:
@@ -186,9 +188,10 @@ def align_chapter(
     chapter_num: int,
     rel_audio_path: str,
     verse_nums: Optional[List[int]] = None,
+    api_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Obtain forced alignment from ElevenLabs and map to verse and word timestamps."""
-    alignment_data = _blocking_get_forced_alignment(audio_path, full_text)
+    alignment_data = _blocking_get_forced_alignment(audio_path, full_text, api_key=api_key)
     if not alignment_data or "words" not in alignment_data:
         raise RuntimeError(
             f"Forced alignment returned no words for {book_id} {chapter_num}")
@@ -263,14 +266,45 @@ def validate_chapter_alignment(
     if wer > config.wer_threshold:
         flags.append(f"WER {wer:.3f} exceeds threshold {config.wer_threshold}")
 
+    # 5. Forced-alignment word loss check (when present from /v1/forced-alignment)
+    loss_summary = None
+    alignment_loss = timestamps_data.get("alignment_loss")
+    if isinstance(alignment_loss, dict):
+        high_loss_words = []
+        if config.max_word_loss is not None:
+            high_loss_words = [
+                w for w in alignment_loss.get("words", [])
+                if w.get("loss", 0) > config.max_word_loss
+            ]
+            if high_loss_words:
+                worst = sorted(high_loss_words, key=lambda w: w["loss"], reverse=True)[:3]
+                sample = [
+                    f"{w['verse_ref']}:'{w['word']}'({w['loss']:.2f}@{w['start_ms']}ms)"
+                    if w.get("verse_ref")
+                    else f"'{w['word']}'({w['loss']:.2f}@{w['start_ms']}ms)"
+                    for w in worst
+                ]
+                flags.append(
+                    f"Found {len(high_loss_words)} high-loss word(s) (>{config.max_word_loss}): {sample}"
+                )
+        loss_summary = {
+            "overall": alignment_loss.get("overall"),
+            "avg": alignment_loss.get("avg"),
+            "max": alignment_loss.get("max"),
+            "high_loss_count": len(high_loss_words),
+        }
+
     passed = len(flags) == 0
-    return {
+    report = {
         "passed": passed,
         "flags": flags,
         "wer": round(wer, 4),
         "total_verses": len(verse_timestamps),
         "total_words": len(word_timestamps),
     }
+    if loss_summary is not None:
+        report["alignment_loss"] = loss_summary
+    return report
 
 
 def save_chapter_timestamps_to_db(
@@ -313,8 +347,8 @@ def process_chapter(
     verse_nums = [vn for vn, _ in verse_pairs]
     verses = [txt for _, txt in verse_pairs]
 
-    # 1. Skip check
-    if config.skip_existing and not config.force and not config.realign_only:
+    # 1. Skip check (resumable for both synthesis and realign_only unless --force)
+    if config.skip_existing and not config.force:
         if check_chapter_completed(
             config,
             book_id,
@@ -335,18 +369,16 @@ def process_chapter(
         book_id, chapter_num, base_audio_path=base_audio_path)
     rel_audio_path = config.get_audio_rel_path(book_id, chapter_num)
 
-    # Prepare exact text with announcement (e.g. "First Peter, Chapter 1.")
+    # Prepare exact text with optional announcement (e.g. "First Peter, Chapter 1.")
     full_text, sanitized_verses, announcement = prepare_chapter_text(
         verses=verses,
         book_id=book_id,
         chapter_num=chapter_num,
         version=config.bible_version,
-        include_announcement=True,
+        include_announcement=config.include_announcement,
     )
 
     # 2 & 3. Synthesis & Alignment
-    tts = build_elevenlabs_tts(config, api_key=api_key)
-
     try:
         if config.realign_only:
             # Re-alignment only: existing audio must exist, use standalone forced alignment
@@ -365,9 +397,11 @@ def process_chapter(
                 chapter_num=chapter_num,
                 rel_audio_path=rel_audio_path,
                 verse_nums=verse_nums,
+                api_key=api_key,
             )
         elif config.alignment_mode == "builtin":
             # Builtin mode: single-pass synthesis with timestamps (0 extra credits)
+            tts = build_elevenlabs_tts(config, api_key=api_key)
             _, raw_alignment = tts.synthesize_with_timestamps(
                 text=full_text,
                 output_path=full_audio_path,
@@ -383,6 +417,7 @@ def process_chapter(
             timestamps_data["raw_alignment"] = raw_alignment
         else:
             # Two-pass mode: standard TTS + standalone forced alignment API
+            tts = build_elevenlabs_tts(config, api_key=api_key)
             tts.synthesize(text=full_text, output_path=full_audio_path)
             timestamps_data = align_chapter(
                 audio_path=full_audio_path,
@@ -392,6 +427,7 @@ def process_chapter(
                 chapter_num=chapter_num,
                 rel_audio_path=rel_audio_path,
                 verse_nums=verse_nums,
+                api_key=api_key,
             )
     except RuntimeError as e:
         return {
@@ -430,13 +466,15 @@ def process_chapter(
             "total_verses": val_report["total_verses"],
             "total_words": val_report["total_words"],
         }
+        if "alignment_loss" in val_report:
+            backup_payload["alignment_loss"] = val_report["alignment_loss"]
         with open(chapter_json_path, "w", encoding="utf-8") as f:
             json.dump(backup_payload, f, indent=2)
     except Exception as e:
         logger.warning(
             f"Could not write chapter JSON backup for {book_id}.{chapter_num}: {e}")
 
-    return {
+    result_payload = {
         "book": book_id,
         "chapter": chapter_num,
         "status": "completed" if val_report["passed"] else "flagged",
@@ -445,3 +483,6 @@ def process_chapter(
         "total_words": val_report["total_words"],
         "flags": val_report["flags"],
     }
+    if "alignment_loss" in val_report:
+        result_payload["alignment_loss"] = val_report["alignment_loss"]
+    return result_payload

@@ -186,16 +186,56 @@ Both should return HTTP 200 with valid data.
 | Field | Description |
 |---|---|
 | `bible_version` | `"kjv"`, `"web"`, or `"bsb"` — determines which bible.db to read and where audio is stored |
-| `voice_alias` | Output namespace and storage path (e.g. `"marcus"`) |
-| `voice_id` | ElevenLabs voice ID |
-| `model_id` | ElevenLabs model (use `"eleven_multilingual_v2"`) |
+| `voice_alias` | Output namespace and storage path (e.g. `"marcus"`, `"souer"`) |
+| `voice_id` | ElevenLabs voice ID (required for AI TTS; omit/null for `realign_only`) |
+| `model_id` | ElevenLabs model (use `"eleven_multilingual_v2"` for AI TTS) |
 | `voice_settings.stability` | `0.5` recommended — balances expressiveness and consistency |
 | `voice_settings.similarity_boost` | `0.60` preferred — sounds natural without over-processing |
+| `audio_source_url` | Optional HTTP directory listing URL for `modal_ingest_audio.py` (e.g. `"https://openbible.com/audio/souer/"`) |
+| `audio_bitrate` | Target mono AAC bitrate for `modal_ingest_audio.py` (`"96k"` default) |
+| `realign_only` | `true` — skip TTS synthesis and run ElevenLabs `/v1/forced-alignment` on existing `.m4a` files |
+| `include_announcement` | `true` for TTS (prepends `"Genesis, Chapter 1."`); `false` for human recordings so natural spoken intros are skipped cleanly before verse 1 |
+| `max_word_loss` | QA threshold for per-word forced alignment loss (`2.5` default; flags chapters with drifted/mismatched words) |
 | `concurrency_limit` | Caps Modal containers via `update_autoscaler` — match to your ElevenLabs plan's concurrent-request limit (e.g. 15); `--concurrency-limit` overrides at runtime |
-| `skip_existing` | `true` — makes runs restartable without re-spending credits |
+| `skip_existing` | `true` — makes both TTS and `realign_only` runs restartable without re-spending credits |
 | `upload_to_r2` | `true` — uploads each chapter to R2 as it completes |
-| `alignment_mode` | `"builtin"` (default) — timestamps included in synthesis at no extra cost |
+| `alignment_mode` | `"builtin"` (default) — timestamps included in TTS synthesis at no extra cost |
 | `start_book` / `end_book` | Generation scope (e.g. `"gen"` → `"rev"` for a full Bible) |
+
+---
+
+## Aligning Existing Human Recordings
+
+To onboard an existing public-domain Bible recording (e.g. Bob Souer's BSB on `openbible.com/audio/souer/`):
+
+**Approximate cost**: `~0.37` ElevenLabs credits per audio second (`~100K` credits / `~$16.50` for an ~75-hour full Bible)  
+**Approximate wall-clock time**: `~2–3` minutes to ingest/transcode + `~3–5` minutes to forced-align at 15 concurrent containers
+
+1. **Create a config** (see `configs/bsb_souer.json`) with `realign_only: true`, `include_announcement: false`, `audio_source_url`, and `max_word_loss: 2.5`.
+   - `include_announcement: false` sends only verse text to `/v1/forced-alignment` without modifying the audio file — ElevenLabs skips whatever intro or Psalm superscription precedes verse 1 and anchors `verse 1` `start_ms` on the first spoken verse word.
+2. **Dry-run & pilot ingest** (e.g. James 1–5):
+   ```bash
+   conda run -n bible-audio-api modal run modal/modal_ingest_audio.py \
+     --config configs/bsb_souer.json --dry-run
+
+   conda run -n bible-audio-api modal run modal/modal_ingest_audio.py \
+     --config configs/bsb_souer.json --book jas
+   ```
+3. **Pilot forced alignment + R2 upload:**
+   ```bash
+   conda run -n bible-audio-api modal run modal/modal_generate_elevenlabs.py \
+     --config configs/bsb_souer.json --book jas
+   ```
+   Verify `WER: 0.000`, `high_loss_count: 0` in the chapter JSON backups, and clean playback at `https://api.cadencebible.org/audio/{version}/{voice}/{book}/{chapter}`.
+4. **Full Bible run** (resumable — skips pilot chapters automatically):
+   ```bash
+   conda run -n bible-audio-api modal run --detach modal/modal_ingest_audio.py \
+     --config configs/bsb_souer.json
+
+   conda run -n bible-audio-api modal run --detach modal/modal_generate_elevenlabs.py \
+     --config configs/bsb_souer.json
+   ```
+5. **Sync & publish:** Follow Steps 3–5 above (substituting the new `version` / `voice_alias`), then register the new voice in Cloudflare D1's `voices` (`is_ai = 0` for human narrators) and `version_voices` tables so `GET /api/catalog` exposes it.
 
 ---
 

@@ -1,0 +1,14 @@
+{
+  "bible_version": "bsb",
+  "voice_alias": "souer",
+  "audio_source_url": "https://openbible.com/audio/souer/",
+  "audio_bitrate": "96k",
+  "realign_only": true,
+  "include_announcement": false,
+  "concurrency_limit": 15,
+  "skip_existing": true,
+  "upload_to_r2": true,
+  "max_word_loss": 2.5,
+  "start_book": "gen",
+  "end_book": "rev"
+}

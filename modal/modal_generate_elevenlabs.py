@@ -99,8 +99,9 @@ def generate_chapter_task(
     if result.get("status") == "skipped":
         return result
 
-    # Commit volume changes
-    audio_volume.commit()
+    # Commit volume changes (audio volume untouched during realign_only)
+    if not config.realign_only:
+        audio_volume.commit()
     data_volume.commit()
 
     # Upload directly to Cloudflare R2 if enabled in config
@@ -187,11 +188,12 @@ def main(
     chapter: Optional[int] = None,
     start_book: Optional[str] = None,
     end_book: Optional[str] = None,
-    skip_existing: bool = True,
-    force: bool = False,
-    realign_only: bool = False,
+    skip_existing: Optional[bool] = None,
+    force: Optional[bool] = None,
+    realign_only: Optional[bool] = None,
+    include_announcement: Optional[bool] = None,
     alignment_mode: Optional[str] = None,
-    upload_r2: bool = False,
+    upload_r2: Optional[bool] = None,
     min_quota_chars: Optional[int] = None,
     concurrency_limit: Optional[int] = None,
     dry_run: bool = False,
@@ -202,16 +204,20 @@ def main(
     from src.books import get_books, get_chapter_counts
     from src.pipeline_config import GenerationConfig
 
-    # 1. Load config
-    overrides = {
-        "skip_existing": skip_existing,
-        "force": force,
-        "realign_only": realign_only,
-    }
+    # 1. Load config (CLI flags only override config values when explicitly passed)
+    overrides: Dict[str, Any] = {}
+    if skip_existing is not None:
+        overrides["skip_existing"] = skip_existing
+    if force is not None:
+        overrides["force"] = force
+    if realign_only is not None:
+        overrides["realign_only"] = realign_only
+    if include_announcement is not None:
+        overrides["include_announcement"] = include_announcement
     if alignment_mode:
         overrides["alignment_mode"] = alignment_mode
-    if upload_r2:
-        overrides["upload_to_r2"] = True
+    if upload_r2 is not None:
+        overrides["upload_to_r2"] = upload_r2
     if min_quota_chars is not None:
         overrides["min_quota_characters"] = min_quota_chars
     if concurrency_limit:
@@ -263,12 +269,18 @@ def main(
             for ch in range(1, n_ch + 1):
                 tasks.append((config_dict, b, ch))
 
-    print(f"\n🎙️  ElevenLabs Bible Audio Generation")
+    if gen_config.realign_only:
+        print(f"\n🎯 ElevenLabs Bible Forced Alignment")
+    else:
+        print(f"\n🎙️  ElevenLabs Bible Audio Generation")
     print(f"   Config file       : {config}")
     print(f"   Translation       : {gen_config.bible_version}")
-    print(
-        f"   Voice Alias       : {gen_config.voice_alias} ({gen_config.voice_id})")
-    print(f"   Model ID          : {gen_config.model_id}")
+    if gen_config.realign_only:
+        print(f"   Voice Alias       : {gen_config.voice_alias}")
+    else:
+        print(
+            f"   Voice Alias       : {gen_config.voice_alias} ({gen_config.voice_id})")
+        print(f"   Model ID          : {gen_config.model_id}")
     print(
         f"   Books             : {len(target_books)} ({target_books[0]} -> {target_books[-1]})")
     print(f"   Total Chapters    : {len(tasks)}")
@@ -276,7 +288,11 @@ def main(
     print(f"   Skip Existing     : {gen_config.skip_existing}")
     print(f"   Force Rerun       : {gen_config.force}")
     print(f"   Realign Only      : {gen_config.realign_only}")
-    print(f"   Alignment Mode    : {gen_config.alignment_mode}")
+    print(f"   Include Announce  : {gen_config.include_announcement}")
+    if gen_config.realign_only:
+        print(f"   Alignment Mode    : forced (/v1/forced-alignment)")
+    else:
+        print(f"   Alignment Mode    : {gen_config.alignment_mode}")
     if gen_config.min_quota_characters is not None:
         print(
             f"   Min Quota Barrier : {gen_config.min_quota_characters:,} characters")
@@ -290,8 +306,8 @@ def main(
         print(f"\nTotal tasks: {len(tasks)}")
         return
 
-    # Pre-flight quota safeguard (unless realign-only, which uses 0 TTS credits)
-    if not realign_only and gen_config.min_quota_characters:
+    # Pre-flight quota safeguard when explicitly configured
+    if gen_config.min_quota_characters:
         print(
             f"🔍 Running pre-flight ElevenLabs quota check (minimum threshold: {gen_config.min_quota_characters:,})...")
         quota_res = check_quota_preflight_task.remote(

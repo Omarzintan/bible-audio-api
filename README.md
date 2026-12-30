@@ -1,6 +1,6 @@
 # Bible Audio API
 
-A pipeline for generating complete Bible narrations with millisecond-precise verse and word timestamps, served through a REST API alongside rich Bible text — including red-letter segments, added text, and footnotes. Audio is synthesized via ElevenLabs TTS on Modal CPU containers, stored in Cloudflare R2, and delivered through a Cloudflare Worker — enabling karaoke-style synchronized audio for any downstream app.
+A pipeline for producing complete Bible narrations with millisecond-precise verse and word timestamps, served through a REST API alongside rich Bible text — including red-letter segments, added text, and footnotes. Supports both **ElevenLabs TTS synthesis** and **bulk forced alignment of existing human recordings**, orchestrated on Modal CPU containers, stored in Cloudflare R2, and delivered through a Cloudflare Worker — enabling karaoke-style synchronized audio for any downstream app.
 
 ---
 
@@ -8,6 +8,7 @@ A pipeline for generating complete Bible narrations with millisecond-precise ver
 
 ```
 ElevenLabs TTS (convert_with_timestamps)
+   OR Existing Human Audio (MP3/WAV → M4A) + ElevenLabs Forced Alignment
         ↓
 Modal CPU Containers (concurrency configurable per run)
         ↓
@@ -115,20 +116,42 @@ conda run -n bible-audio-api modal volume put bible-data /tmp/kjv_timestamps.db 
 
 # 5. Import timestamps to Cloudflare D1
 conda run -n bible-audio-api modal run modal/modal_import_d1.py \
-  --version kjv --voice-alias marcus
+  --version kjv --voice-alias marcus --clear-version
 ```
+
+---
+
+## Aligning Existing Audio (Human Recordings)
+
+The same pipeline can ingest and word-align existing public-domain chapter recordings (e.g. from `openbible.com/audio/...` or any HTTP directory of MP3/WAV/M4A chapter files) using ElevenLabs Forced Alignment (`realign_only: true`, `include_announcement: false`).
+
+```bash
+# 1. Ingest & transcode remote chapter MP3s -> 96k mono AAC M4A on Modal
+conda run -n bible-audio-api modal run --detach modal/modal_ingest_audio.py \
+  --config configs/bsb_souer.json
+
+# 2. Bulk forced-align all chapters + upload M4As to R2 (~0.37 credits/s, ~100K credits/Bible)
+conda run -n bible-audio-api modal run --detach modal/modal_generate_elevenlabs.py \
+  --config configs/bsb_souer.json
+
+# 3–5. Same local SQLite sync + Modal upload + D1 import as above
+#      (substituting bsb / souer)
+```
+
+For ad-hoc sources without a config file, pass `--source-url`, `--version`, and `--voice-alias` directly to `modal/modal_ingest_audio.py` (supports `BSB_01_Gen_001.mp3`, `_H`/`_G` narrator suffixes, `KJV_01_Gen_001.mp3`, or a custom `--filename-regex`).
 
 ---
 
 ## Available Configurations
 
-| Config | Translation | Voice | Status |
-|---|---|---|---|
-| `configs/kjv_marcus.json` | KJV | Marcus | ✅ Live |
-| `configs/web_marcus.json` | WEB | Marcus | ✅ Live |
-| `configs/bsb_marcus.json` | BSB | Marcus | ✅ Live |
+| Config | Translation | Voice | Mode | Status |
+|---|---|---|---|---|
+| `configs/kjv_marcus.json` | KJV | Marcus | AI TTS | ✅ Live |
+| `configs/web_marcus.json` | WEB | Marcus | AI TTS | ✅ Live |
+| `configs/bsb_marcus.json` | BSB | Marcus | AI TTS | ✅ Live |
+| `configs/bsb_souer.json` | BSB | Bob Souer | Human (Forced Alignment) | 🧪 Pilot |
 
-Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
+AI TTS voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 
 ---
 
@@ -161,7 +184,8 @@ Voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 
 | Script | Purpose |
 |---|---|
-| `modal/modal_generate_elevenlabs.py` | Main generation — synthesis + alignment + R2 upload |
+| `modal/modal_generate_elevenlabs.py` | Main pipeline — AI TTS synthesis or bulk forced alignment + R2 upload |
+| `modal/modal_ingest_audio.py` | Download & transcode remote chapter audio (MP3/WAV → M4A) to Modal volume |
 | `modal/modal_import_d1.py` | Import timestamps from Modal SQLite into Cloudflare D1 |
 | `modal/modal_import_text_d1.py` | Import Bible text, segments, and footnotes into D1 |
 | `modal/modal_import_journeys.py` | Import reading journey data into D1 |
@@ -187,6 +211,7 @@ bible-audio-api/
 │   ├── books.py
 │   ├── r2_utils.py
 │   ├── forced_alignment.py
+│   ├── audio_ingest.py
 │   ├── bible_ingestion.py
 │   └── tts/elevenlabs.py
 ├── tests/            # test_elevenlabs_pipeline.py, test_generate_journeys.py
