@@ -114,21 +114,21 @@ interface CatalogPayload {
 const DEFAULT_CATALOG: CatalogPayload = {
   versions: [
     {
-      id: "web",
-      short_label: "WEB",
-      full_name: "World English Bible",
-      language: "en",
-      license: "Public Domain",
-      is_default: true,
-      default_voice: "marcus",
-      voices: ["marcus"],
-    },
-    {
       id: "bsb",
       short_label: "BSB",
       full_name: "Berean Standard Bible",
       language: "en",
       license: "CC0 / Public Domain",
+      is_default: true,
+      default_voice: "marcus",
+      voices: ["marcus"],
+    },
+    {
+      id: "web",
+      short_label: "WEB",
+      full_name: "World English Bible",
+      language: "en",
+      license: "Public Domain",
       is_default: false,
       default_voice: "marcus",
       voices: ["marcus"],
