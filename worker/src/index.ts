@@ -120,8 +120,8 @@ const DEFAULT_CATALOG: CatalogPayload = {
       language: "en",
       license: "CC0 / Public Domain",
       is_default: true,
-      default_voice: "marcus",
-      voices: ["marcus"],
+      default_voice: "souer",
+      voices: ["souer", "marcus"],
     },
     {
       id: "web",
@@ -145,6 +145,14 @@ const DEFAULT_CATALOG: CatalogPayload = {
     },
   ],
   voices: [
+    {
+      id: "souer",
+      name: "Bob Souer",
+      description: "Warm, expressive human narration",
+      language: "en",
+      is_ai: false,
+      is_default: false,
+    },
     {
       id: "marcus",
       name: "Marcus",

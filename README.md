@@ -149,7 +149,7 @@ For ad-hoc sources without a config file, pass `--source-url`, `--version`, and 
 | `configs/kjv_marcus.json` | KJV | Marcus | AI TTS | ✅ Live |
 | `configs/web_marcus.json` | WEB | Marcus | AI TTS | ✅ Live |
 | `configs/bsb_marcus.json` | BSB | Marcus | AI TTS | ✅ Live |
-| `configs/bsb_souer.json` | BSB | Bob Souer | Human (Forced Alignment) | 🧪 Pilot |
+| `configs/bsb_souer.json` | BSB | Bob Souer | Human (Forced Alignment) | ✅ Live |
 
 AI TTS voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 
