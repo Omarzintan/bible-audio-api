@@ -68,6 +68,9 @@ function handleRoot(): Response {
       "GET /api/text/:version/:book/:chapter",
       "GET /api/text/:version/:book/:chapter/:verse",
       "GET /api/text/:version/:book/:chapter/:start-:end",
+      "GET /api/study/:version/:book/:chapter",
+      "GET /api/study/:version/:book/:chapter/:verse/interlinear",
+      "GET /api/study/strongs/:code[?version=&limit=&offset=]",
       "GET /api/journeys",
       "GET /api/journeys/:id/metadata",
       "GET /api/journeys/:id/day/:day",
@@ -709,6 +712,229 @@ async function handleJourneyDay(env: Env, journeyId: string, day: number): Promi
   return json({ day, day_session: sessionObj(dayChapters), night_session: sessionObj(nightChapters) }, 200, CACHE_SHORT);
 }
 
+// ─── Study endpoints (headings, cross-references, interlinear, Strong's) ──────
+
+async function handleStudyChapter(
+  env: Env,
+  version: string,
+  book: string,
+  chapter: string,
+): Promise<Response> {
+  const ver = version.toLowerCase();
+  const bk = book.toLowerCase();
+  const ch = parseInt(chapter, 10);
+
+  const [headingsRes, xrefsRes] = await Promise.all([
+    env.DB
+      .prepare(
+        `SELECT verse_num, heading_order, heading_type, text
+         FROM study_headings
+         WHERE version = ? AND book_id = ? AND chapter_num = ?
+         ORDER BY verse_num, heading_order`,
+      )
+      .bind(ver, bk, ch)
+      .all<{ verse_num: number; heading_order: number; heading_type: string; text: string }>(),
+    env.DB
+      .prepare(
+        `SELECT verse_num, ref_order, display_ref, target_book_id,
+                target_chapter, target_verse_start, target_verse_end
+         FROM study_cross_references
+         WHERE version = ? AND book_id = ? AND chapter_num = ?
+         ORDER BY verse_num, ref_order`,
+      )
+      .bind(ver, bk, ch)
+      .all<{
+        verse_num: number;
+        ref_order: number;
+        display_ref: string;
+        target_book_id: string;
+        target_chapter: number;
+        target_verse_start: number | null;
+        target_verse_end: number | null;
+      }>(),
+  ]);
+
+  return json({
+    version: ver,
+    book: bk,
+    chapter: ch,
+    headings: headingsRes.results.map((r) => ({
+      verse: r.verse_num,
+      order: r.heading_order,
+      type: r.heading_type,
+      text: r.text,
+    })),
+    cross_references: xrefsRes.results.map((r) => ({
+      verse: r.verse_num,
+      order: r.ref_order,
+      display_ref: r.display_ref,
+      target_book: r.target_book_id,
+      target_chapter: r.target_chapter,
+      target_verse_start: r.target_verse_start,
+      target_verse_end: r.target_verse_end,
+    })),
+  });
+}
+
+async function handleStudyVerseInterlinear(
+  env: Env,
+  version: string,
+  book: string,
+  chapter: string,
+  verse: string,
+): Promise<Response> {
+  const ver = version.toLowerCase();
+  const bk = book.toLowerCase();
+  const ch = parseInt(chapter, 10);
+  const v = parseInt(verse, 10);
+
+  const res = await env.DB
+    .prepare(
+      `SELECT t.token_order, t.start_word_idx, t.end_word_idx,
+              t.bsb_text, t.orig_word, t.translit, t.strongs_code,
+              m.code AS morph_code, m.description AS morph_desc,
+              l.lemma, l.pronunciation, l.short_def
+       FROM study_interlinear_tokens t
+       LEFT JOIN study_morph_codes m ON m.id = t.morph_id
+       LEFT JOIN study_strongs_lexicon l ON l.code = t.strongs_code
+       WHERE t.version = ? AND t.book_id = ? AND t.chapter_num = ? AND t.verse_num = ?
+       ORDER BY t.token_order`,
+    )
+    .bind(ver, bk, ch, v)
+    .all<{
+      token_order: number;
+      start_word_idx: number | null;
+      end_word_idx: number | null;
+      bsb_text: string;
+      orig_word: string;
+      translit: string;
+      strongs_code: string | null;
+      morph_code: string | null;
+      morph_desc: string | null;
+      lemma: string | null;
+      pronunciation: string | null;
+      short_def: string | null;
+    }>();
+
+  if (!res.results.length) {
+    return json({ error: `No interlinear study data for ${ver} ${bk} ${ch}:${v}` }, 404);
+  }
+
+  return json({
+    version: ver,
+    book: bk,
+    chapter: ch,
+    verse: v,
+    tokens: res.results.map((r) => ({
+      order: r.token_order,
+      start_word_idx: r.start_word_idx,
+      end_word_idx: r.end_word_idx,
+      text: r.bsb_text,
+      orig_word: r.orig_word,
+      translit: r.translit,
+      strongs: r.strongs_code,
+      morph_code: r.morph_code,
+      morph_desc: r.morph_desc,
+      lemma: r.lemma,
+      pronunciation: r.pronunciation,
+      short_def: r.short_def,
+    })),
+  });
+}
+
+async function handleStudyStrongs(
+  env: Env,
+  rawCode: string,
+  version: string,
+  limitParam: string | null,
+  offsetParam: string | null,
+): Promise<Response> {
+  const m = rawCode.trim().match(/^([HG])0*(\d+)$/i);
+  if (!m) {
+    return json({ error: `Invalid Strong's code '${rawCode}' (expected e.g. H7225 or G25)` }, 400);
+  }
+  const code = `${m[1].toUpperCase()}${parseInt(m[2], 10)}`;
+  const ver = version.toLowerCase();
+  const limit = Math.min(100, Math.max(1, parseInt(limitParam ?? "50", 10) || 50));
+  const offset = Math.max(0, parseInt(offsetParam ?? "0", 10) || 0);
+
+  const [lexRow, countRow, occRes] = await Promise.all([
+    env.DB
+      .prepare(
+        `SELECT code, language, lemma, translit, pronunciation, short_def, derivation, kjv_usage
+         FROM study_strongs_lexicon
+         WHERE code = ?`,
+      )
+      .bind(code)
+      .first<{
+        code: string;
+        language: string;
+        lemma: string;
+        translit: string;
+        pronunciation: string;
+        short_def: string;
+        derivation: string;
+        kjv_usage: string;
+      }>(),
+    env.DB
+      .prepare(
+        `SELECT COUNT(*) AS total
+         FROM study_interlinear_tokens
+         WHERE version = ? AND strongs_code = ?`,
+      )
+      .bind(ver, code)
+      .first<{ total: number }>(),
+    env.DB
+      .prepare(
+        `SELECT t.book_id, t.chapter_num, t.verse_num, t.bsb_text, t.orig_word,
+                t.start_word_idx, t.end_word_idx, v.text AS verse_text
+         FROM study_interlinear_tokens t
+         LEFT JOIN books b ON b.version = t.version AND b.book_id = t.book_id
+         LEFT JOIN verses v ON v.version = t.version
+                           AND v.book_id = t.book_id
+                           AND v.chapter_num = t.chapter_num
+                           AND v.verse_num = t.verse_num
+         WHERE t.version = ? AND t.strongs_code = ?
+         ORDER BY b.num, t.chapter_num, t.verse_num, t.token_order
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(ver, code, limit, offset)
+      .all<{
+        book_id: string;
+        chapter_num: number;
+        verse_num: number;
+        bsb_text: string;
+        orig_word: string;
+        start_word_idx: number | null;
+        end_word_idx: number | null;
+        verse_text: string | null;
+      }>(),
+  ]);
+
+  if (!lexRow) {
+    return json({ error: `Strong's entry '${code}' not found` }, 404);
+  }
+
+  return json({
+    ...lexRow,
+    version: ver,
+    total_occurrences: countRow?.total ?? 0,
+    limit,
+    offset,
+    occurrences: occRes.results.map((r) => ({
+      book: r.book_id,
+      chapter: r.chapter_num,
+      verse: r.verse_num,
+      verse_ref: `${r.book_id}.${r.chapter_num}.${r.verse_num}`,
+      text: r.bsb_text,
+      orig_word: r.orig_word,
+      start_word_idx: r.start_word_idx,
+      end_word_idx: r.end_word_idx,
+      verse_text: r.verse_text,
+    })),
+  });
+}
+
 // ─── Analytics helpers ────────────────────────────────────────────────────────
 
 function routeLabel(path: string): string {
@@ -724,6 +950,9 @@ function routeLabel(path: string): string {
   if (/^\/api\/text\/[^/]+\/[^/]+\/\d+\/\d+-\d+$/.test(path)) return "api/text/range";
   if (/^\/api\/text\/[^/]+\/[^/]+\/\d+\/\d+$/.test(path)) return "api/text/verse";
   if (/^\/api\/text\/[^/]+\/[^/]+\/\d+$/.test(path)) return "api/text/chapter";
+  if (/^\/api\/study\/strongs\/[^/]+$/.test(path)) return "api/study/strongs";
+  if (/^\/api\/study\/[^/]+\/[^/]+\/\d+\/\d+\/interlinear$/.test(path)) return "api/study/interlinear";
+  if (/^\/api\/study\/[^/]+\/[^/]+\/\d+$/.test(path)) return "api/study/chapter";
   return "other";
 }
 
@@ -731,8 +960,8 @@ function parseDims(path: string): { version: string; book: string } {
   const seg = path.split("/").filter(Boolean);
   // /audio/:version/:voice/:book/:chapter
   if (seg[0] === "audio" && seg.length === 5) return { version: seg[1], book: seg[3] };
-  // /api/{verses,chapters,text}/:version/:book/...
-  if (seg[0] === "api" && ["verses", "chapters", "text"].includes(seg[1] ?? "") && seg.length >= 4)
+  // /api/{verses,chapters,text,study}/:version/:book/...
+  if (seg[0] === "api" && ["verses", "chapters", "text", "study"].includes(seg[1] ?? "") && seg[2] !== "strongs" && seg.length >= 4)
     return { version: seg[2], book: seg[3] };
   return { version: "-", book: "-" };
 }
@@ -943,6 +1172,33 @@ async function routeGet(request: Request, env: Env, url: URL, path: string): Pro
   if (textChapterMatch) {
     const [, version, book, chapter] = textChapterMatch;
     return handleTextChapter(env, version, book, chapter);
+  }
+
+  // GET /api/study/strongs/:code[?version=&limit=&offset=]
+  const studyStrongsMatch = path.match(/^\/api\/study\/strongs\/([^/]+)$/);
+  if (studyStrongsMatch) {
+    const version = url.searchParams.get("version") ?? "bsb";
+    return handleStudyStrongs(
+      env,
+      studyStrongsMatch[1],
+      version,
+      url.searchParams.get("limit"),
+      url.searchParams.get("offset"),
+    );
+  }
+
+  // GET /api/study/:version/:book/:chapter/:verse/interlinear
+  const studyInterlinearMatch = path.match(/^\/api\/study\/([^/]+)\/([^/]+)\/(\d+)\/(\d+)\/interlinear$/);
+  if (studyInterlinearMatch) {
+    const [, version, book, chapter, verse] = studyInterlinearMatch;
+    return handleStudyVerseInterlinear(env, version, book, chapter, verse);
+  }
+
+  // GET /api/study/:version/:book/:chapter
+  const studyChapterMatch = path.match(/^\/api\/study\/([^/]+)\/([^/]+)\/(\d+)$/);
+  if (studyChapterMatch) {
+    const [, version, book, chapter] = studyChapterMatch;
+    return handleStudyChapter(env, version, book, chapter);
   }
 
   return json({ error: "Not found" }, 404);

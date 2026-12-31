@@ -34,6 +34,9 @@ Cloudflare Worker (REST API)
 | `GET /api/text/{version}/{book}/{chapter}` | Full chapter text with segments and footnotes |
 | `GET /api/text/{version}/{book}/{chapter}/{verse}` | Single verse with segments and footnotes |
 | `GET /api/text/{version}/{book}/{chapter}/{start}-{end}` | Verse range with segments and footnotes |
+| `GET /api/study/{version}/{book}/{chapter}` | Chapter section headings and structured cross-references |
+| `GET /api/study/{version}/{book}/{chapter}/{verse}/interlinear` | Word-span interlinear tokens (`start_word_idx`..`end_word_idx`), grammar, Strong's gloss |
+| `GET /api/study/strongs/{code}[?version=&limit=&offset=]` | Public-domain Strong's Hebrew/Greek lexicon entry + paginated concordance |
 | `GET /api/journeys` | Available reading journeys |
 | `GET /api/health` | Health check |
 
@@ -86,6 +89,20 @@ Segment attributes:
 - `transChange: "added"` — translator-added text (italicized in print KJV editions)
 - `footnote: "f1"` — inline footnote marker (empty `text`, resolved in the `footnotes` array)
 - absent — normal text
+
+### Study Examples (BSB Interlinear, Headings & Strong's)
+
+```bash
+# Chapter section headings & cross-references (fetch in parallel with /api/text/bsb/...)
+curl "https://api.cadencebible.org/api/study/bsb/gen/1"
+
+# Verse word-span interlinear (aligned to word_timestamps word_index)
+curl "https://api.cadencebible.org/api/study/bsb/jhn/3/16/interlinear"
+
+# Strong's lexicon entry + paginated concordance occurrences
+curl "https://api.cadencebible.org/api/study/strongs/G25?limit=20&offset=0"
+curl "https://api.cadencebible.org/api/study/strongs/H7225?limit=20&offset=0"
+```
 
 ---
 
@@ -188,6 +205,7 @@ AI TTS voice settings: `stability: 0.5`, `similarity_boost: 0.60`
 | `modal/modal_ingest_audio.py` | Download & transcode remote chapter audio (MP3/WAV → M4A) to Modal volume |
 | `modal/modal_import_d1.py` | Import timestamps from Modal SQLite into Cloudflare D1 |
 | `modal/modal_import_text_d1.py` | Import Bible text, segments, and footnotes into D1 |
+| `modal/modal_import_study_d1.py` | Import BSB study data (headings, cross-refs, interlinear, Strong's) into D1 |
 | `modal/modal_import_journeys.py` | Import reading journey data into D1 |
 | `modal/modal_upload_data.py` | Upload local Bible DB files to Modal volume |
 | `modal/modal_reupload_audio.py` | Re-upload specific chapters from Modal volume to R2 |
@@ -202,7 +220,7 @@ bible-audio-api/
 ├── configs/          # Generation configs per translation/voice
 ├── docs/             # Generation playbook and supporting docs
 ├── modal/            # Modal cloud scripts
-├── scripts/          # check_quota.sh, sync_timestamps.py
+├── scripts/          # check_quota.sh, sync_timestamps.py, build_bsb_study_db.py
 ├── src/              # Core pipeline logic
 │   ├── elevenlabs_pipeline.py
 │   ├── pipeline_config.py
@@ -214,7 +232,7 @@ bible-audio-api/
 │   ├── audio_ingest.py
 │   ├── bible_ingestion.py
 │   └── tts/elevenlabs.py
-├── tests/            # test_elevenlabs_pipeline.py, test_generate_journeys.py
+├── tests/            # test_elevenlabs_pipeline.py, test_bsb_study_etl.py, test_generate_journeys.py
 └── worker/           # Cloudflare Worker (TypeScript)
     └── src/index.ts
 ```

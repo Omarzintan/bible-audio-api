@@ -223,6 +223,134 @@ GET /api/journeys/psalms/day/1
 
 ---
 
+### 9. Chapter Study Metadata (Headings & Cross-References)
+```
+GET /api/study/{version}/{book}/{chapter}
+```
+Returns section headings and structured cross-references for a chapter (currently populated for `bsb`). Designed to be fetched in parallel with `/api/text/{version}/{book}/{chapter}` without altering the text response schema.
+
+**Example:**
+```
+GET /api/study/bsb/gen/1
+```
+
+**Response:**
+```json
+{
+  "version": "bsb",
+  "book": "gen",
+  "chapter": 1,
+  "headings": [
+    { "verse": 1, "order": 0, "type": "hdg", "text": "The Creation" },
+    { "verse": 3, "order": 0, "type": "subhdg", "text": "The First Day" }
+  ],
+  "cross_references": [
+    {
+      "verse": 1,
+      "order": 0,
+      "display_ref": "John 1:1–5",
+      "target_book": "jhn",
+      "target_chapter": 1,
+      "target_verse_start": 1,
+      "target_verse_end": 5
+    }
+  ]
+}
+```
+Heading `type` values: `hdg` (main section), `subhdg` (sub-section), `suphdg`/`pshdg` (Psalms Book I–V headers), `acrostic` (Psalm 119 Hebrew letter stanzas), `ihdg` (Song of Solomon speaker labels).
+
+---
+
+### 10. Verse Interlinear (Word-Span Study)
+```
+GET /api/study/{version}/{book}/{chapter}/{verse}/interlinear
+```
+Returns Hebrew/Aramaic/Greek interlinear tokens mapped to exact `start_word_idx`..`end_word_idx` spans matching `word_timestamps.word_index` (voice-independent across `souer`, `marcus`, etc.). Lazy-load on long-press of any word.
+
+**Example:**
+```
+GET /api/study/bsb/jhn/3/16/interlinear
+```
+
+**Response:**
+```json
+{
+  "version": "bsb",
+  "book": "jhn",
+  "chapter": 3,
+  "verse": 16,
+  "tokens": [
+    {
+      "order": 4,
+      "start_word_idx": 3,
+      "end_word_idx": 3,
+      "text": "loved",
+      "orig_word": "ἠγάπησεν",
+      "translit": "ēgapēsen",
+      "strongs": "G25",
+      "morph_code": "V-AIA-3S",
+      "morph_desc": "Verb - Aorist Indicative Active - 3rd Person Singular",
+      "lemma": "ἀγαπάω",
+      "pronunciation": "ag-ap-ah'-o",
+      "short_def": "to love (in a social or moral sense)"
+    }
+  ]
+}
+```
+Tokens with `start_word_idx: null` represent untranslated original-language particles (such as Hebrew direct object markers or Greek articles). Multi-word English phrases (e.g. `"one and only"` → `10..12`) map cleanly to a single original word.
+
+---
+
+### 11. Strong's Lexicon & Concordance
+```
+GET /api/study/strongs/{code}?version=bsb&limit=50&offset=0
+```
+Returns the Public Domain Strong's Hebrew/Greek dictionary entry plus total count and paginated canonical-order occurrences with full `verse_text` and word-index spans.
+
+**Query params:**
+- `version` — optional, defaults to `bsb`
+- `limit` — optional, `1–100` (default `50`)
+- `offset` — optional, `>= 0` (default `0`)
+
+**Example:**
+```
+GET /api/study/strongs/G25?limit=20&offset=0
+GET /api/study/strongs/H7225?limit=20&offset=0
+```
+
+**Response:**
+```json
+{
+  "code": "G25",
+  "language": "Greek",
+  "lemma": "ἀγαπάω",
+  "translit": "agapáō",
+  "pronunciation": "ag-ap-ah'-o",
+  "short_def": "to love (in a social or moral sense)",
+  "derivation": "perhaps from ἄγαν (ágan) (much) (or compare G5689)",
+  "kjv_usage": "(be-)love(-ed).",
+  "version": "bsb",
+  "total_occurrences": 143,
+  "limit": 20,
+  "offset": 0,
+  "occurrences": [
+    {
+      "book": "mat",
+      "chapter": 5,
+      "verse": 43,
+      "verse_ref": "mat.5.43",
+      "text": "Love",
+      "orig_word": "Ἀγαπήσεις",
+      "start_word_idx": 7,
+      "end_word_idx": 7,
+      "verse_text": "You have heard that it was said, ‘Love your neighbor’ and ‘Hate your enemy.’"
+    }
+  ]
+}
+```
+
+---
+
 ## Versions & Book IDs
 
 | Version | Voice | Book ID example (John) | Notes |
