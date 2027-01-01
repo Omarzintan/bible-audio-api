@@ -351,6 +351,52 @@ GET /api/study/strongs/H7225?limit=20&offset=0
 
 ---
 
+### 10. Full-Text Scripture Search
+```
+GET /api/search?q={query}&version={version}&limit={limit}&offset={offset}
+```
+Fast, translation-aware full-text verse search backed by SQLite FTS5 (`porter unicode61`). Matches all query tokens with exact-phrase matches ranked first, then deterministic canonical Bible order (Genesis → Revelation). Cached with `Cache-Control: public, max-age=3600`.
+
+**Query params:**
+- `q` — required, trimmed, 2–120 characters (punctuation and FTS operators like `-`, `:`, `"`, `*`, `AND`, `OR` are safely sanitized; returns `400` if empty, `< 2` chars, `> 120` chars, or punctuation-only)
+- `version` — optional, defaults to `bsb` (`bsb`, `web`, `kjv`; returns `404` if unknown)
+- `limit` — optional, defaults to `25`, clamped `1..50`
+- `offset` — optional, defaults to `0`, `>= 0`
+
+**Example:**
+```
+GET /api/search?q=living+water&version=bsb&limit=25&offset=0
+```
+
+**Response:**
+```json
+{
+  "query": "living water",
+  "version": "bsb",
+  "total": 23,
+  "limit": 25,
+  "offset": 0,
+  "results": [
+    {
+      "book": "jer",
+      "chapter": 2,
+      "verse": 13,
+      "verse_ref": "Jeremiah 2:13",
+      "text": "“For My people have committed two evils: They have forsaken Me, the fountain of living water, and they have dug their own cisterns—broken cisterns that cannot hold water."
+    },
+    {
+      "book": "jhn",
+      "chapter": 4,
+      "verse": 10,
+      "verse_ref": "John 4:10",
+      "text": "Jesus answered, “If you knew the gift of God and who is asking you for a drink, you would have asked Him, and He would have given you living water.”"
+    }
+  ]
+}
+```
+
+---
+
 ## Versions & Book IDs
 
 | Version | Voice | Book ID example (John) | Notes |

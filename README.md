@@ -37,6 +37,7 @@ Cloudflare Worker (REST API)
 | `GET /api/study/{version}/{book}/{chapter}` | Chapter section headings and structured cross-references |
 | `GET /api/study/{version}/{book}/{chapter}/{verse}/interlinear` | Word-span interlinear tokens (`start_word_idx`..`end_word_idx`), grammar, Strong's gloss |
 | `GET /api/study/strongs/{code}[?version=&limit=&offset=]` | Public-domain Strong's Hebrew/Greek lexicon entry + paginated concordance |
+| `GET /api/search?q=&version=&limit=&offset=` | Full-text Scripture verse search across translations (SQLite FTS5) |
 | `GET /api/journeys` | Available reading journeys |
 | `GET /api/health` | Health check |
 
@@ -102,6 +103,16 @@ curl "https://api.cadencebible.org/api/study/bsb/jhn/3/16/interlinear"
 # Strong's lexicon entry + paginated concordance occurrences
 curl "https://api.cadencebible.org/api/study/strongs/G25?limit=20&offset=0"
 curl "https://api.cadencebible.org/api/study/strongs/H7225?limit=20&offset=0"
+```
+
+### Search Examples (Full-Text FTS5)
+
+```bash
+# Multi-word search in default translation (bsb), exact phrase matches first then canonical order
+curl "https://api.cadencebible.org/api/search?q=living+water"
+
+# Paginated search in another translation (kjv or web)
+curl "https://api.cadencebible.org/api/search?q=shepherd&version=kjv&limit=25&offset=0"
 ```
 
 ---

@@ -1,3 +1,11 @@
+import {
+  buildFtsMatch,
+  buildPhraseNeedle,
+  cleanSearchVerseText,
+  formatVerseRef,
+  parseSearchParams,
+} from "./search";
+
 export interface Env {
   DB: D1Database;
   AUDIO_BUCKET: R2Bucket;
@@ -71,6 +79,7 @@ function handleRoot(): Response {
       "GET /api/study/:version/:book/:chapter",
       "GET /api/study/:version/:book/:chapter/:verse/interlinear",
       "GET /api/study/strongs/:code[?version=&limit=&offset=]",
+      "GET /api/search?q=&version=&limit=&offset=",
       "GET /api/journeys",
       "GET /api/journeys/:id/metadata",
       "GET /api/journeys/:id/day/:day",
@@ -935,11 +944,108 @@ async function handleStudyStrongs(
   });
 }
 
+// ─── Full-text Scripture search (FTS5) ───────────────────────────────────────
+
+async function isValidVersion(env: Env, version: string): Promise<boolean> {
+  try {
+    const row = await env.DB
+      .prepare("SELECT id FROM versions WHERE id = ? AND enabled = 1")
+      .bind(version)
+      .first<{ id: string }>();
+    if (row) return true;
+    const anyVersion = await env.DB
+      .prepare("SELECT id FROM versions LIMIT 1")
+      .first<{ id: string }>();
+    if (anyVersion) return false;
+  } catch {
+    // Fall back to DEFAULT_CATALOG if versions table isn't initialized yet
+  }
+  return DEFAULT_CATALOG.versions.some((v) => v.id === version);
+}
+
+async function handleSearch(env: Env, url: URL): Promise<Response> {
+  const parsed = parseSearchParams(url.searchParams);
+  if (!parsed.ok) {
+    return json({ error: parsed.error }, parsed.status);
+  }
+  const { query, version, tokens, limit, offset } = parsed.value;
+
+  if (!(await isValidVersion(env, version))) {
+    return json({ error: `Unknown translation version '${version}'` }, 404);
+  }
+
+  const ftsMatch = buildFtsMatch(version, tokens);
+  const phraseNeedle = buildPhraseNeedle(query);
+  const usePhraseBoost = tokens.length > 1 && phraseNeedle.includes(" ");
+
+  const [countRow, rowsRes] = await Promise.all([
+    env.DB
+      .prepare("SELECT COUNT(*) AS total FROM verses_fts WHERE verses_fts MATCH ? AND version = ?")
+      .bind(ftsMatch, version)
+      .first<{ total: number }>(),
+    usePhraseBoost
+      ? env.DB
+          .prepare(
+            `SELECT book_id, book_title, chapter_num, verse_num, text
+             FROM verses_fts
+             WHERE verses_fts MATCH ? AND version = ?
+             ORDER BY
+               CASE WHEN INSTR(LOWER(REPLACE(text, '’', '''')), ?) > 0 THEN 0 ELSE 1 END,
+               book_num, chapter_num, verse_num
+             LIMIT ? OFFSET ?`,
+          )
+          .bind(ftsMatch, version, phraseNeedle, limit, offset)
+          .all<{
+            book_id: string;
+            book_title: string;
+            chapter_num: number;
+            verse_num: number;
+            text: string;
+          }>()
+      : env.DB
+          .prepare(
+            `SELECT book_id, book_title, chapter_num, verse_num, text
+             FROM verses_fts
+             WHERE verses_fts MATCH ? AND version = ?
+             ORDER BY book_num, chapter_num, verse_num
+             LIMIT ? OFFSET ?`,
+          )
+          .bind(ftsMatch, version, limit, offset)
+          .all<{
+            book_id: string;
+            book_title: string;
+            chapter_num: number;
+            verse_num: number;
+            text: string;
+          }>(),
+  ]);
+
+  return json(
+    {
+      query,
+      version,
+      total: countRow?.total ?? 0,
+      limit,
+      offset,
+      results: rowsRes.results.map((r) => ({
+        book: r.book_id,
+        chapter: r.chapter_num,
+        verse: r.verse_num,
+        verse_ref: formatVerseRef(r.book_id, r.book_title, r.chapter_num, r.verse_num),
+        text: cleanSearchVerseText(r.text),
+      })),
+    },
+    200,
+    CACHE_SHORT,
+  );
+}
+
 // ─── Analytics helpers ────────────────────────────────────────────────────────
 
 function routeLabel(path: string): string {
   if (path === "/") return "root";
   if (path === "/api/health") return "api/health";
+  if (path === "/api/search") return "api/search";
   if (path === "/api/chapters") return "api/chapters";
   if (path === "/api/journeys") return "api/journeys";
   if (/^\/api\/journeys\/[^/]+\/metadata$/.test(path)) return "api/journeys/metadata";
@@ -1111,6 +1217,7 @@ async function routeGet(request: Request, env: Env, url: URL, path: string): Pro
   }
   if (path === "/api/health") return handleHealth(env);
   if (path === "/api/catalog") return handleCatalog(request, env);
+  if (path === "/api/search") return handleSearch(env, url);
 
   // GET /api/journeys
   if (path === "/api/journeys") return handleListJourneys(env);
